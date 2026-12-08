@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">R-Film</string>
+    <string name="permission_title">Pristup kameri</string>
+    <string name="permission_description">R-Film treba pristup kameri kako bi prikazao Kodak Tri-X 400 u stvarnom vremenu i snimio fotografije.</string>
+    <string name="permission_grant">Omogući kameru</string>
+    <string name="permission_settings">Otvori postavke</string>
+    <string name="capture_saved">Spremljeno u Galeriju (R-Film)</string>
+    <string name="capture_failed">Snimanje nije uspjelo</string>
+</resources>
