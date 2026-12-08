@@ -101,6 +101,7 @@ class MainActivity : ComponentActivity() {
                         onRendererCreated = { renderer ->
                             previewRenderer = renderer
                         },
+                        onGlobalZoomChange = ::handleGlobalZoomChange,
                         onExposureModeChange = ::handleExposureModeChange,
                         onEvChange = ::handleEvChange,
                         onManualIsoChange = ::handleManualIsoChange,
@@ -159,7 +160,6 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        // Support physical volume buttons as tactile shutter release
         if (hasCameraPermission &&
             (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP)
         ) {
@@ -188,13 +188,28 @@ class MainActivity : ComponentActivity() {
             context = applicationContext,
             onCapabilitiesReady = { caps, rawSupported ->
                 runOnUiThread {
-                    val defaultIso = AnalogStops.nearestIsoStop(400, caps.supportedIsoStops())
-                    val defaultShutter = AnalogStops.nearestShutterStop(4_000_000L, caps.supportedShutterStopsNs())
+                    val defaultIso = AnalogStops.nearestIsoStop(uiState.manualIso, caps.supportedIsoStops())
+                    val defaultShutter = AnalogStops.nearestShutterStop(
+                        uiState.manualShutterNs,
+                        caps.supportedShutterStopsNs()
+                    )
                     uiState = uiState.copy(
                         capabilities = caps,
                         rawSupported = rawSupported,
                         manualIso = defaultIso,
                         manualShutterNs = defaultShutter
+                    )
+                }
+            },
+            onZoomStateReady = { zoomState ->
+                runOnUiThread {
+                    uiState = uiState.copy(
+                        focalPresets = zoomState.presets,
+                        minGlobalZoom = zoomState.minGlobalZoom,
+                        maxGlobalZoom = zoomState.maxGlobalZoom,
+                        currentGlobalZoom = zoomState.currentGlobalZoom,
+                        currentEquivalent35mm = zoomState.currentEquivalent35mm,
+                        rawSupported = zoomState.rawActiveForZoom
                     )
                 }
             },
@@ -225,10 +240,15 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    private fun handleGlobalZoomChange(requestedZoom: Float) {
+        val clamped = requestedZoom.coerceIn(uiState.minGlobalZoom, uiState.maxGlobalZoom)
+        uiState = uiState.copy(currentGlobalZoom = clamped)
+        cameraController?.setGlobalZoom(clamped)
+    }
+
     private fun handleExposureModeChange(mode: ExposureMode) {
         if (mode == uiState.exposureMode) return
         if (mode == ExposureMode.MANUAL) {
-            // Initialize manual dials from live auto metering so scene exposure starts balanced
             val metered = uiState.liveTelemetry
             val isoStops = uiState.capabilities.supportedIsoStops()
             val shutterStops = uiState.capabilities.supportedShutterStopsNs()
@@ -282,7 +302,6 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleRemeterManual() {
-        // Briefly re-read exposure around nominal Tri-X ISO 400 using current metered baseline
         val isoStops = uiState.capabilities.supportedIsoStops()
         val shutterStops = uiState.capabilities.supportedShutterStopsNs()
         val targetIso = AnalogStops.nearestIsoStop(KodakTriX400.Profile.nominalIso, isoStops)
@@ -333,7 +352,7 @@ class MainActivity : ComponentActivity() {
                             frameCount = uiState.frameCount + 1,
                             lastThumbnail = result.thumbnail
                         )
-                        showStatusBanner("RAW → TRI-X 400 spremljeno")
+                        showStatusBanner("RAW ${result.equivalent35mm}mm → TRI-X 400")
                     } catch (e: Exception) {
                         uiState = uiState.copy(isCapturing = false)
                         showStatusBanner("Greška obrade: ${e.message ?: "nepoznata"}")
@@ -352,7 +371,7 @@ class MainActivity : ComponentActivity() {
                             frameCount = uiState.frameCount + 1,
                             lastThumbnail = result.thumbnail
                         )
-                        showStatusBanner("TRI-X 400 spremljeno")
+                        showStatusBanner("${result.equivalent35mm}mm → TRI-X 400")
                     } catch (e: Exception) {
                         uiState = uiState.copy(isCapturing = false)
                         showStatusBanner("Greška obrade: ${e.message ?: "nepoznata"}")

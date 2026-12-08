@@ -13,7 +13,9 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,6 +46,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,7 +61,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -70,16 +72,19 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.voyagersquare.rfilm.R
 import com.voyagersquare.rfilm.camera.AnalogStops
 import com.voyagersquare.rfilm.camera.CameraCapabilities
 import com.voyagersquare.rfilm.camera.ExposureMode
+import com.voyagersquare.rfilm.camera.FocalPreset
 import com.voyagersquare.rfilm.camera.FrameAspect
 import com.voyagersquare.rfilm.camera.LiveTelemetry
 import com.voyagersquare.rfilm.film.FilmProfile
 import com.voyagersquare.rfilm.gl.PreviewRenderer
 import com.voyagersquare.rfilm.ui.theme.RFilmColors
 import kotlinx.coroutines.delay
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -87,6 +92,11 @@ data class CameraUiState(
     val filmProfile: FilmProfile,
     val rawSupported: Boolean = false,
     val capabilities: CameraCapabilities = CameraCapabilities(),
+    val focalPresets: List<FocalPreset> = listOf(FocalPreset("23", 23, 1.0f, true)),
+    val minGlobalZoom: Float = 1.0f,
+    val maxGlobalZoom: Float = 4.0f,
+    val currentGlobalZoom: Float = 1.0f,
+    val currentEquivalent35mm: Int = 23,
     val exposureMode: ExposureMode = ExposureMode.AUTO,
     val evCompensation: Float = 0.0f,
     val manualIso: Int = 400,
@@ -109,6 +119,7 @@ fun CameraScreen(
     uiState: CameraUiState,
     onSurfaceTextureReady: (SurfaceTexture) -> Unit,
     onRendererCreated: (PreviewRenderer) -> Unit,
+    onGlobalZoomChange: (Float) -> Unit,
     onExposureModeChange: (ExposureMode) -> Unit,
     onEvChange: (Float) -> Unit,
     onManualIsoChange: (Int) -> Unit,
@@ -124,11 +135,25 @@ fun CameraScreen(
     val haptics = LocalHapticFeedback.current
     var focusTapPoint by remember { mutableStateOf<Offset?>(null) }
     var viewfinderSize by remember { mutableStateOf(IntSize.Zero) }
+    var showZoomHud by remember { mutableStateOf(false) }
+
+    val latestZoom by rememberUpdatedState(uiState.currentGlobalZoom)
+    val latestMinZoom by rememberUpdatedState(uiState.minGlobalZoom)
+    val latestMaxZoom by rememberUpdatedState(uiState.maxGlobalZoom)
+    val latestOnZoomChange by rememberUpdatedState(onGlobalZoomChange)
+    val latestOnTapFocus by rememberUpdatedState(onTapFocus)
 
     LaunchedEffect(focusTapPoint) {
         if (focusTapPoint != null) {
             delay(1500L)
             focusTapPoint = null
+        }
+    }
+
+    LaunchedEffect(uiState.currentGlobalZoom, showZoomHud) {
+        if (showZoomHud) {
+            delay(1200L)
+            showZoomHud = false
         }
     }
 
@@ -153,7 +178,7 @@ fun CameraScreen(
             }
         )
 
-        // 2. LIVE OPTICAL VIEWFINDER (KODAK TRI-X 400 GPU PREVIEW)
+        // 2. LIVE OPTICAL VIEWFINDER (KODAK TRI-X 400 GPU PREVIEW + PINCH ZOOM + TAP FOCUS)
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -169,13 +194,43 @@ fun CameraScreen(
                     .border(1.dp, RFilmColors.Hairline, RoundedCornerShape(4.dp))
                     .onSizeChanged { viewfinderSize = it }
                     .pointerInput(Unit) {
-                        detectTapGestures { offset ->
-                            if (viewfinderSize.width > 0 && viewfinderSize.height > 0) {
-                                focusTapPoint = offset
+                        // Conflict-free gesture handler: 2-finger pinch -> smooth zoom, 1-finger tap -> focus
+                        awaitEachGesture {
+                            val firstDown = awaitFirstDown(requireUnconsumed = false)
+                            val downPos = firstDown.position
+                            var wasMultiTouch = false
+                            var movedTooMuch = false
+                            var runningZoom = latestZoom
+
+                            do {
+                                val event = awaitPointerEvent()
+                                val pressedCount = event.changes.count { it.pressed }
+                                if (pressedCount >= 2) {
+                                    wasMultiTouch = true
+                                    val zoomDelta = event.calculateZoom()
+                                    if (abs(zoomDelta - 1f) > 0.005f) {
+                                        runningZoom = (runningZoom * zoomDelta)
+                                            .coerceIn(latestMinZoom, latestMaxZoom)
+                                        showZoomHud = true
+                                        latestOnZoomChange(runningZoom)
+                                        event.changes.forEach { it.consume() }
+                                    }
+                                } else if (!wasMultiTouch && pressedCount == 1) {
+                                    val curr = event.changes.first().position
+                                    if ((curr - downPos).getDistance() > 24f) {
+                                        movedTooMuch = true
+                                    }
+                                }
+                            } while (event.changes.any { it.pressed })
+
+                            if (!wasMultiTouch && !movedTooMuch &&
+                                viewfinderSize.width > 0 && viewfinderSize.height > 0
+                            ) {
+                                focusTapPoint = downPos
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onTapFocus(
-                                    offset.x / viewfinderSize.width.toFloat(),
-                                    offset.y / viewfinderSize.height.toFloat()
+                                latestOnTapFocus(
+                                    downPos.x / viewfinderSize.width.toFloat(),
+                                    downPos.y / viewfinderSize.height.toFloat()
                                 )
                             }
                         }
@@ -208,19 +263,28 @@ fun CameraScreen(
                     )
                 }
 
-                // Classic 35mm LED frame counter in lower-right corner
-                Text(
-                    text = String.format("%02d", uiState.frameCount),
-                    color = RFilmColors.KodakAmber.copy(alpha = 0.85f),
-                    fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold,
+                // Floating Leica zoom readout while pinching or switching lens
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showZoomHud && uiState.statusBanner == null,
+                    enter = fadeIn(tween(120)),
+                    exit = fadeOut(tween(260)),
                     modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(8.dp)
-                        .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(2.dp))
-                        .padding(horizontal = 5.dp, vertical = 2.dp)
-                )
+                        .align(Alignment.TopCenter)
+                        .padding(top = 10.dp)
+                ) {
+                    val zoomLabel = String.format(Locale.US, "%.1fx", uiState.currentGlobalZoom)
+                    Text(
+                        text = "${uiState.currentEquivalent35mm}mm  ·  $zoomLabel",
+                        color = RFilmColors.KodakAmber,
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .background(Color.Black.copy(alpha = 0.72f), RoundedCornerShape(4.dp))
+                            .border(0.5.dp, RFilmColors.KodakAmber.copy(alpha = 0.55f), RoundedCornerShape(4.dp))
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
 
                 // Status toast inside top of viewfinder
                 androidx.compose.animation.AnimatedVisibility(
@@ -242,6 +306,36 @@ fun CameraScreen(
                             .padding(horizontal = 10.dp, vertical = 4.dp)
                     )
                 }
+
+                // Leica Master-Lens focal length selector floating at bottom-center of viewfinder
+                if (uiState.focalPresets.size > 1) {
+                    FocalLengthSelectorBar(
+                        presets = uiState.focalPresets,
+                        currentEquivalent35mm = uiState.currentEquivalent35mm,
+                        onSelectPreset = { preset ->
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showZoomHud = true
+                            onGlobalZoomChange(preset.globalZoom)
+                        },
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 10.dp)
+                    )
+                }
+
+                // Classic 35mm LED frame counter in lower-right corner
+                Text(
+                    text = String.format(Locale.US, "%02d", uiState.frameCount),
+                    color = RFilmColors.KodakAmber.copy(alpha = 0.85f),
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(8.dp)
+                        .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(2.dp))
+                        .padding(horizontal = 5.dp, vertical = 2.dp)
+                )
 
                 // Mechanical SLR shutter blackout blink
                 val blackoutAlpha by animateFloatAsState(
@@ -301,7 +395,6 @@ fun CameraScreen(
                     }
                 }
 
-                // Live exposure readout (ISO & Shutter)
                 val shownIso = if (uiState.exposureMode == ExposureMode.MANUAL) {
                     uiState.manualIso
                 } else {
@@ -335,7 +428,6 @@ fun CameraScreen(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Exposure Controls (Auto EV Dial vs Manual ISO/Shutter + Light Meter)
             if (uiState.exposureMode == ExposureMode.AUTO) {
                 EvCompensationDial(
                     currentEv = uiState.evCompensation,
@@ -375,7 +467,6 @@ fun CameraScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Left: Last captured photo thumbnail
                 Box(
                     modifier = Modifier
                         .size(48.dp)
@@ -402,7 +493,6 @@ fun CameraScreen(
                     }
                 }
 
-                // Center: Classic mechanical shutter button
                 MechanicalShutterButton(
                     isCapturing = uiState.isCapturing,
                     onClick = {
@@ -411,7 +501,6 @@ fun CameraScreen(
                     }
                 )
 
-                // Right: AE-L lock (Auto) or Re-meter (Manual)
                 Box(
                     modifier = Modifier
                         .size(width = 56.dp, height = 40.dp)
@@ -460,6 +549,53 @@ fun CameraScreen(
 }
 
 @Composable
+private fun FocalLengthSelectorBar(
+    presets: List<FocalPreset>,
+    currentEquivalent35mm: Int,
+    onSelectPreset: (FocalPreset) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .background(Color.Black.copy(alpha = 0.64f), RoundedCornerShape(18.dp))
+            .border(0.75.dp, RFilmColors.Hairline, RoundedCornerShape(18.dp))
+            .padding(horizontal = 6.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        // Highlight closest preset only when within ~12% of its focal length
+        val nearestPreset = presets.minByOrNull { abs(it.equivalent35mm - currentEquivalent35mm) }
+        val nearestMatches = nearestPreset != null &&
+            abs(nearestPreset.equivalent35mm - currentEquivalent35mm) <=
+            (nearestPreset.equivalent35mm * 0.12f).coerceAtLeast(3f)
+
+        presets.forEach { preset ->
+            val selected = nearestMatches && preset == nearestPreset
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (selected) RFilmColors.KodakAmber else Color.Transparent)
+                    .clickable { onSelectPreset(preset) }
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (selected) "${preset.label}mm" else preset.label,
+                    color = when {
+                        selected -> RFilmColors.Obsidian
+                        preset.isNativeOptical -> RFilmColors.SilverCream
+                        else -> RFilmColors.MutedAluminum
+                    },
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = if (selected || preset.isNativeOptical) FontWeight.Bold else FontWeight.Normal
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun TopCameraStrip(
     uiState: CameraUiState,
     onToggleAspect: () -> Unit,
@@ -472,7 +608,6 @@ private fun TopCameraStrip(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Film stock emblem (Kodak Tri-X 400) + RAW pipeline indicator
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 modifier = Modifier
@@ -489,12 +624,11 @@ private fun TopCameraStrip(
             }
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = uiState.filmProfile.displayName,
+                text = "${uiState.currentEquivalent35mm}mm",
                 color = RFilmColors.SilverCream,
                 fontSize = 11.sp,
                 fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 0.8.sp
+                fontWeight = FontWeight.SemiBold
             )
             if (uiState.rawSupported) {
                 Spacer(modifier = Modifier.width(6.dp))
@@ -511,7 +645,6 @@ private fun TopCameraStrip(
             }
         }
 
-        // Aspect ratio (3:2 / 4:3) & composition grid switches
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             SmallToggleChip(
                 text = uiState.aspect.label,
@@ -673,7 +806,6 @@ private fun ManualExposureDeck(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Analog Light Meter Bar (-2 .. 0 .. +2)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -699,7 +831,6 @@ private fun ManualExposureDeck(
             )
         }
 
-        // ISO Strip
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
@@ -718,17 +849,15 @@ private fun ManualExposureDeck(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 isoStops.forEach { iso ->
-                    val selected = iso == selectedIso
                     DialChip(
                         label = iso.toString(),
-                        selected = selected,
+                        selected = iso == selectedIso,
                         onClick = { onIsoChange(iso) }
                     )
                 }
             }
         }
 
-        // Shutter Speed Strip
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
@@ -747,10 +876,9 @@ private fun ManualExposureDeck(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 shutterStops.forEach { ns ->
-                    val selected = ns == selectedShutterNs
                     DialChip(
                         label = AnalogStops.formatShutter(ns),
-                        selected = selected,
+                        selected = ns == selectedShutterNs,
                         onClick = { onShutterChange(ns) }
                     )
                 }

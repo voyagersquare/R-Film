@@ -44,21 +44,27 @@ data class RawCapturePayload(
     val postRawBoost: Float,
     val camToLinearSrgb: FloatArray,
     val rotationDegrees: Int,
+    val digitalZoomRatio: Float = 1.0f,
     val iso: Int,
-    val shutterNs: Long
+    val shutterNs: Long,
+    val equivalent35mm: Int = 23,
+    val aperture: Float = 0f
 )
 
 data class JpegCapturePayload(
     val jpegBytes: ByteArray,
     val rotationDegrees: Int,
     val iso: Int,
-    val shutterNs: Long
+    val shutterNs: Long,
+    val equivalent35mm: Int = 23,
+    val aperture: Float = 0f
 )
 
 data class SavedPhotoResult(
     val uri: Uri,
     val thumbnail: Bitmap,
-    val fromRaw: Boolean
+    val fromRaw: Boolean,
+    val equivalent35mm: Int
 )
 
 /**
@@ -66,7 +72,7 @@ data class SavedPhotoResult(
  *
  * Processes either:
  *  - True 16-bit linear Camera2 RAW_SENSOR buffers (2-pass GPU pipeline: Bayer CFA demosaic ->
- *    floating-point linear FBO -> Kodak Tri-X 400 emulation), OR
+ *    floating-point linear FBO -> Kodak Tri-X 400 emulation + exact digital zoom crop), OR
  *  - Standard JPEG fallback (1-pass GPU pipeline through the exact same Tri-X 400 shader).
  *
  * Saves the developed 95%-quality JPEG directly into Pictures/R-Film via MediaStore with EXIF.
@@ -92,6 +98,8 @@ class StillPhotoProcessor(private val context: Context) {
             profile = profile,
             iso = payload.iso,
             shutterNs = payload.shutterNs,
+            equivalent35mm = payload.equivalent35mm,
+            aperture = payload.aperture,
             fromRaw = true
         )
     }
@@ -118,6 +126,8 @@ class StillPhotoProcessor(private val context: Context) {
             profile = profile,
             iso = payload.iso,
             shutterNs = payload.shutterNs,
+            equivalent35mm = payload.equivalent35mm,
+            aperture = payload.aperture,
             fromRaw = false
         )
     }
@@ -232,13 +242,14 @@ class StillPhotoProcessor(private val context: Context) {
             GLES30.glDeleteTextures(1, rawTex, 0)
         }
 
-        // 4. Pass 2: Develop linear sRGB FBO through Kodak Tri-X 400 shader with rotation & aspect crop
+        // 4. Pass 2: Develop linear sRGB FBO through Kodak Tri-X 400 shader with rotation, zoom crop & aspect
         return try {
             renderTextureToBitmap(
                 sourceTexId = linearTex[0],
                 srcW = rawW,
                 srcH = rawH,
                 rotationDegrees = payload.rotationDegrees,
+                digitalZoomRatio = payload.digitalZoomRatio,
                 inputIsLinear = true,
                 profile = profile,
                 aspect = aspect
@@ -270,6 +281,8 @@ class StillPhotoProcessor(private val context: Context) {
                 srcW = sourceBitmap.width,
                 srcH = sourceBitmap.height,
                 rotationDegrees = rotationDegrees,
+                // Camera2 hardware ISP already applied CONTROL_ZOOM_RATIO to JPEG frames
+                digitalZoomRatio = 1.0f,
                 inputIsLinear = false,
                 profile = profile,
                 aspect = aspect
@@ -284,6 +297,7 @@ class StillPhotoProcessor(private val context: Context) {
         srcW: Int,
         srcH: Int,
         rotationDegrees: Int,
+        digitalZoomRatio: Float,
         inputIsLinear: Boolean,
         profile: FilmProfile,
         aspect: FrameAspect
@@ -294,7 +308,12 @@ class StillPhotoProcessor(private val context: Context) {
 
         val isPortrait = rotatedH >= rotatedW
         val targetRatio = if (isPortrait) aspect.ratioPortrait else aspect.ratioLandscape
-        val (cropU, cropV) = RawColorScience.computeCenterCropScale(rotatedW, rotatedH, targetRatio)
+        val (baseCropU, baseCropV) = RawColorScience.computeCenterCropScale(rotatedW, rotatedH, targetRatio)
+
+        // Apply digital zoom crop on RAW frames (Camera2 does not crop RAW_SENSOR for CONTROL_ZOOM_RATIO)
+        val zoom = digitalZoomRatio.coerceAtLeast(1.0f)
+        val cropU = baseCropU / zoom
+        val cropV = baseCropV / zoom
 
         var outW = (rotatedW * cropU).roundToInt().coerceAtLeast(1)
         var outH = (rotatedH * cropV).roundToInt().coerceAtLeast(1)
@@ -434,6 +453,8 @@ class StillPhotoProcessor(private val context: Context) {
         profile: FilmProfile,
         iso: Int,
         shutterNs: Long,
+        equivalent35mm: Int,
+        aperture: Float,
         fromRaw: Boolean
     ): SavedPhotoResult {
         val thumbScale = THUMBNAIL_SIZE.toFloat() / maxOf(bitmap.width, bitmap.height).coerceAtLeast(1)
@@ -442,9 +463,8 @@ class StillPhotoProcessor(private val context: Context) {
         val thumbnail = Bitmap.createScaledBitmap(bitmap, thumbW, thumbH, true)
 
         val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val filename = "RFILM_TRIX400_$timestamp.jpg"
+        val filename = "RFILM_TRIX400_${equivalent35mm}mm_$timestamp.jpg"
 
-        // Write temp JPEG first so ExifInterface can cleanly stamp metadata before MediaStore publish
         val tempFile = File(context.cacheDir, filename)
         try {
             FileOutputStream(tempFile).use { fos ->
@@ -463,10 +483,16 @@ class StillPhotoProcessor(private val context: Context) {
             if (shutterNs > 0L) {
                 exif.setAttribute(ExifInterface.TAG_EXPOSURE_TIME, (shutterNs / 1_000_000_000.0).toString())
             }
+            if (equivalent35mm > 0) {
+                exif.setAttribute(ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, equivalent35mm.toString())
+            }
+            if (aperture > 0f) {
+                exif.setAttribute(ExifInterface.TAG_F_NUMBER, String.format(Locale.US, "%.2f", aperture))
+            }
             val sourceTag = if (fromRaw) "RAW16" else "STD"
             exif.setAttribute(
                 ExifInterface.TAG_IMAGE_DESCRIPTION,
-                "${profile.displayName} (R-Film $sourceTag)"
+                "${profile.displayName} ${equivalent35mm}mm (R-Film $sourceTag)"
             )
             exif.setAttribute(ExifInterface.TAG_SOFTWARE, "R-Film Android")
             exif.saveAttributes()
@@ -490,7 +516,12 @@ class StillPhotoProcessor(private val context: Context) {
             contentValues.put(MediaStore.Images.Media.IS_PENDING, 0)
             resolver.update(uri, contentValues, null, null)
 
-            return SavedPhotoResult(uri = uri, thumbnail = thumbnail, fromRaw = fromRaw)
+            return SavedPhotoResult(
+                uri = uri,
+                thumbnail = thumbnail,
+                fromRaw = fromRaw,
+                equivalent35mm = equivalent35mm
+            )
         } finally {
             tempFile.delete()
         }
@@ -504,7 +535,7 @@ class StillPhotoProcessor(private val context: Context) {
         check(EGL14.eglInitialize(display, version, 0, version, 1)) { "Unable to initialize EGL" }
 
         val configAttribs = intArrayOf(
-            EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT or 0x0040, // EGL_OPENGL_ES3_BIT_KHR
+            EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT or 0x0040,
             EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
             EGL14.EGL_RED_SIZE, 8,
             EGL14.EGL_GREEN_SIZE, 8,
