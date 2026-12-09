@@ -30,10 +30,10 @@ object KodakTriX400 {
         shoulderRollOff = 0.26f,
         blackFloor = 0.018f,
         whitePoint = 0.990f,
-        // Authentic 35mm Kodak Tri-X 400 cubic silver-halide grain (~26.5um clumps, crisp across all zones)
-        grainStrength = 0.138f,
+        // Authentic 35mm Kodak Tri-X 400 cubic silver-halide grain (fine-tuned -10% size & intensity)
+        grainStrength = 0.124f,
         grainClumpMix = 0.32f,
-        grainDensityCells = 900.0f,
+        grainDensityCells = 1000.0f,
         colorGrainChroma = 0.0f,
         // Micro-contrast & monochrome highlight glow
         acutance = 0.22f,

@@ -46,10 +46,10 @@ object LomoChromeMetropolis {
         shoulderRollOff = 0.19f,
         blackFloor = 0.016f,
         whitePoint = 0.992f,
-        // Prominent, gritty 35mm cine-style grain (visible in shadows, midtones & pale skies)
-        grainStrength = 0.140f,
+        // Prominent, gritty 35mm cine-style grain (fine-tuned -10% size & intensity)
+        grainStrength = 0.126f,
         grainClumpMix = 0.38f,
-        grainDensityCells = 760.0f,
+        grainDensityCells = 845.0f,
         colorGrainChroma = 0.22f,
         // Crisp urban edge bite, minimal neutral bloom (unlike Phoenix's red halation)
         acutance = 0.24f,

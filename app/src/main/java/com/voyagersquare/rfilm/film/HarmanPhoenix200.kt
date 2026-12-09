@@ -32,10 +32,10 @@ object HarmanPhoenix200 {
         shoulderRollOff = 0.17f,
         blackFloor = 0.014f,
         whitePoint = 0.992f,
-        // Bold, coarse 35mm Phoenix C-41 chromatic dye-cloud grain
-        grainStrength = 0.150f,
+        // Bold, coarse 35mm Phoenix C-41 chromatic dye-cloud grain (fine-tuned -10% size & intensity)
+        grainStrength = 0.135f,
         grainClumpMix = 0.38f,
-        grainDensityCells = 680.0f,
+        grainDensityCells = 756.0f,
         colorGrainChroma = 0.38f,
         // Crisp edge bite + unmistakable red-orange/crimson anti-halation absence halo
         acutance = 0.18f,
