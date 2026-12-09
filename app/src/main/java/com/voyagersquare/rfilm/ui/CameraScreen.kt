@@ -55,6 +55,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -100,10 +101,8 @@ data class CameraUiState(
     val currentEquivalent35mm: Int = 23,
     val exposureMode: ExposureMode = ExposureMode.AUTO,
     val evCompensation: Float = 0.0f,
-    val manualIso: Int = 400,
     val manualShutterNs: Long = 4_000_000L,
-    val meteredBaselineIso: Int = 400,
-    val meteredBaselineShutterNs: Long = 4_000_000L,
+    val meteredBaselineProduct: Double = 400.0 * 4_000_000.0,
     val liveTelemetry: LiveTelemetry = LiveTelemetry(),
     val aeLocked: Boolean = false,
     val aspect: FrameAspect = FrameAspect.CLASSIC_35MM,
@@ -124,7 +123,6 @@ fun CameraScreen(
     onGlobalZoomChange: (Float) -> Unit,
     onExposureModeChange: (ExposureMode) -> Unit,
     onEvChange: (Float) -> Unit,
-    onManualIsoChange: (Int) -> Unit,
     onManualShutterChange: (Long) -> Unit,
     onToggleAeLock: () -> Unit,
     onRemeterManual: () -> Unit,
@@ -186,7 +184,7 @@ fun CameraScreen(
             }
         )
 
-        // Analog Film Roll Drawer (Kodak Tri-X 400 / Harman Phoenix 200 / future stocks)
+        // Analog Film Roll Drawer
         AnimatedVisibility(visible = showFilmPicker && uiState.availableFilms.size > 1) {
             FilmRollSelectorStrip(
                 films = uiState.availableFilms,
@@ -199,7 +197,7 @@ fun CameraScreen(
             )
         }
 
-        // 2. LIVE OPTICAL VIEWFINDER (KODAK TRI-X 400 GPU PREVIEW + PINCH ZOOM + TAP FOCUS)
+        // 2. LIVE OPTICAL VIEWFINDER (ANALOG CENTER-WEIGHTED METER CIRCLE + PINCH ZOOM + TAP AF)
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -215,7 +213,6 @@ fun CameraScreen(
                     .border(1.dp, RFilmColors.Hairline, RoundedCornerShape(4.dp))
                     .onSizeChanged { viewfinderSize = it }
                     .pointerInput(Unit) {
-                        // Conflict-free gesture handler: 2-finger pinch -> smooth zoom, 1-finger tap -> focus
                         awaitEachGesture {
                             val firstDown = awaitFirstDown(requireUnconsumed = false)
                             val downPos = firstDown.position
@@ -264,13 +261,16 @@ fun CameraScreen(
                     modifier = Modifier.fillMaxSize()
                 )
 
+                // Subtle classic Nikon FM2 / Leica M6 Center-Weighted metering circle
+                CenterWeightedMeterCircle(modifier = Modifier.fillMaxSize())
+
                 if (uiState.showGrid) {
                     RuleOfThirdsGrid(modifier = Modifier.fillMaxSize())
                 }
 
-                // Focus reticle on tap
+                // Focus reticle on tap (AF only)
                 focusTapPoint?.let { pt ->
-                    val halfPx = with(LocalDensity.current) { 26.dp.toPx() }
+                    val halfPx = with(LocalDensity.current) { 24.dp.toPx() }
                     Box(
                         modifier = Modifier
                             .offset {
@@ -279,8 +279,8 @@ fun CameraScreen(
                                     (pt.y - halfPx).roundToInt()
                                 )
                             }
-                            .size(52.dp)
-                            .border(1.5.dp, RFilmColors.KodakAmber)
+                            .size(48.dp)
+                            .border(1.5.dp, Color(uiState.filmProfile.accentColorArgb))
                     )
                 }
 
@@ -333,6 +333,7 @@ fun CameraScreen(
                     FocalLengthSelectorBar(
                         presets = uiState.focalPresets,
                         currentEquivalent35mm = uiState.currentEquivalent35mm,
+                        accentColor = Color(uiState.filmProfile.accentColorArgb),
                         onSelectPreset = { preset ->
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             showZoomHud = true
@@ -347,7 +348,7 @@ fun CameraScreen(
                 // Classic 35mm LED frame counter in lower-right corner
                 Text(
                     text = String.format(Locale.US, "%02d", uiState.frameCount),
-                    color = RFilmColors.KodakAmber.copy(alpha = 0.85f),
+                    color = Color(uiState.filmProfile.accentColorArgb).copy(alpha = 0.85f),
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold,
@@ -375,7 +376,8 @@ fun CameraScreen(
             }
         }
 
-        // 3. ANALOG EXPOSURE CONTROL DECK
+        // 3. ANALOG EXPOSURE CONTROL DECK (FIXED FILM ISO + CENTER-WEIGHTED METER)
+        val filmAccent = Color(uiState.filmProfile.accentColorArgb)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -384,7 +386,6 @@ fun CameraScreen(
                 .padding(top = 10.dp, bottom = 14.dp, start = 16.dp, end = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Mode selector row: AUTO vs MANUAL
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -399,6 +400,7 @@ fun CameraScreen(
                     ModePill(
                         label = "AUTO",
                         selected = uiState.exposureMode == ExposureMode.AUTO,
+                        accent = filmAccent,
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onExposureModeChange(ExposureMode.AUTO)
@@ -408,6 +410,7 @@ fun CameraScreen(
                         ModePill(
                             label = "M",
                             selected = uiState.exposureMode == ExposureMode.MANUAL,
+                            accent = filmAccent,
                             onClick = {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onExposureModeChange(ExposureMode.MANUAL)
@@ -417,7 +420,7 @@ fun CameraScreen(
                 }
 
                 val shownIso = if (uiState.exposureMode == ExposureMode.MANUAL) {
-                    uiState.manualIso
+                    uiState.filmProfile.nominalIso.coerceIn(uiState.capabilities.isoRange)
                 } else {
                     uiState.liveTelemetry.iso
                 }
@@ -431,7 +434,7 @@ fun CameraScreen(
                     if (uiState.aeLocked && uiState.exposureMode == ExposureMode.AUTO) {
                         Text(
                             text = "AE-L  ",
-                            color = RFilmColors.KodakAmber,
+                            color = filmAccent,
                             fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold
@@ -452,27 +455,25 @@ fun CameraScreen(
             if (uiState.exposureMode == ExposureMode.AUTO) {
                 EvCompensationDial(
                     currentEv = uiState.evCompensation,
+                    accent = filmAccent,
                     onEvChange = { ev ->
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onEvChange(ev)
                     }
                 )
             } else {
+                val fixedIso = uiState.filmProfile.nominalIso.coerceIn(uiState.capabilities.isoRange)
                 val relativeEv = AnalogStops.computeRelativeEv(
-                    manualIso = uiState.manualIso,
+                    manualIso = fixedIso,
                     manualShutterNs = uiState.manualShutterNs,
-                    meteredIso = uiState.meteredBaselineIso,
-                    meteredShutterNs = uiState.meteredBaselineShutterNs
+                    meteredExposureProduct = uiState.meteredBaselineProduct
                 )
-                ManualExposureDeck(
+                ManualShutterDeck(
                     capabilities = uiState.capabilities,
-                    selectedIso = uiState.manualIso,
+                    fixedFilmIso = fixedIso,
                     selectedShutterNs = uiState.manualShutterNs,
                     relativeEv = relativeEv,
-                    onIsoChange = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onManualIsoChange(it)
-                    },
+                    accent = filmAccent,
                     onShutterChange = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onManualShutterChange(it)
@@ -516,6 +517,7 @@ fun CameraScreen(
 
                 MechanicalShutterButton(
                     isCapturing = uiState.isCapturing,
+                    accent = filmAccent,
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         onShutterClick()
@@ -528,7 +530,7 @@ fun CameraScreen(
                         .clip(RoundedCornerShape(4.dp))
                         .background(
                             if (uiState.aeLocked && uiState.exposureMode == ExposureMode.AUTO) {
-                                RFilmColors.KodakAmberDim
+                                filmAccent.copy(alpha = 0.22f)
                             } else {
                                 RFilmColors.ControlDeck
                             }
@@ -536,7 +538,7 @@ fun CameraScreen(
                         .border(
                             1.dp,
                             if (uiState.aeLocked && uiState.exposureMode == ExposureMode.AUTO) {
-                                RFilmColors.KodakAmber
+                                filmAccent
                             } else {
                                 RFilmColors.Hairline
                             },
@@ -555,7 +557,7 @@ fun CameraScreen(
                     Text(
                         text = if (uiState.exposureMode == ExposureMode.AUTO) "AE-L" else "METER",
                         color = if (uiState.aeLocked && uiState.exposureMode == ExposureMode.AUTO) {
-                            RFilmColors.KodakAmber
+                            filmAccent
                         } else {
                             RFilmColors.SilverCream
                         },
@@ -570,9 +572,31 @@ fun CameraScreen(
 }
 
 @Composable
+private fun CenterWeightedMeterCircle(modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val center = Offset(size.width * 0.5f, size.height * 0.5f)
+        val radius = minOf(size.width, size.height) * 0.19f
+        // Faint Nikon FM2 / Leica M6 12mm center-weighted metering circle
+        drawCircle(
+            color = Color.White.copy(alpha = 0.22f),
+            radius = radius,
+            center = center,
+            style = Stroke(width = 1.2f)
+        )
+        // Subtle tiny center dot
+        drawCircle(
+            color = Color.White.copy(alpha = 0.28f),
+            radius = 2.0f,
+            center = center
+        )
+    }
+}
+
+@Composable
 private fun FocalLengthSelectorBar(
     presets: List<FocalPreset>,
     currentEquivalent35mm: Int,
+    accentColor: Color,
     onSelectPreset: (FocalPreset) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -584,7 +608,6 @@ private fun FocalLengthSelectorBar(
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Highlight closest preset only when within ~12% of its focal length
         val nearestPreset = presets.minByOrNull { abs(it.equivalent35mm - currentEquivalent35mm) }
         val nearestMatches = nearestPreset != null &&
             abs(nearestPreset.equivalent35mm - currentEquivalent35mm) <=
@@ -595,7 +618,7 @@ private fun FocalLengthSelectorBar(
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(14.dp))
-                    .background(if (selected) RFilmColors.KodakAmber else Color.Transparent)
+                    .background(if (selected) accentColor else Color.Transparent)
                     .clickable { onSelectPreset(preset) }
                     .padding(horizontal = 8.dp, vertical = 4.dp),
                 contentAlignment = Alignment.Center
@@ -633,7 +656,6 @@ private fun TopCameraStrip(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            // Interactive film canister badge (tap to switch loaded film roll)
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(3.dp))
@@ -659,9 +681,9 @@ private fun TopCameraStrip(
             }
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = "${uiState.currentEquivalent35mm}mm",
+                text = "${uiState.currentEquivalent35mm}mm · CW",
                 color = RFilmColors.SilverCream,
-                fontSize = 11.sp,
+                fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.SemiBold
             )
@@ -778,11 +800,11 @@ private fun SmallToggleChip(text: String, active: Boolean, onClick: () -> Unit) 
 }
 
 @Composable
-private fun ModePill(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun ModePill(label: String, selected: Boolean, accent: Color, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(3.dp))
-            .background(if (selected) RFilmColors.KodakAmber else Color.Transparent)
+            .background(if (selected) accent else Color.Transparent)
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 4.dp)
     ) {
@@ -799,6 +821,7 @@ private fun ModePill(label: String, selected: Boolean, onClick: () -> Unit) {
 @Composable
 private fun EvCompensationDial(
     currentEv: Float,
+    accent: Color,
     onEvChange: (Float) -> Unit
 ) {
     Column(
@@ -813,15 +836,15 @@ private fun EvCompensationDial(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "EV KOMPENZACIJA",
+                text = "CENTER-WEIGHTED · EV",
                 color = RFilmColors.MutedAluminum,
                 fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace,
-                letterSpacing = 0.8.sp
+                letterSpacing = 0.6.sp
             )
             Text(
                 text = "EV ${AnalogStops.formatEv(currentEv)}",
-                color = if (abs(currentEv) < 0.05f) RFilmColors.SilverCream else RFilmColors.KodakAmber,
+                color = if (abs(currentEv) < 0.05f) RFilmColors.SilverCream else accent,
                 fontSize = 12.sp,
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.Bold,
@@ -856,7 +879,7 @@ private fun EvCompensationDial(
                             .height(if (isSelected) 18.dp else if (isMajor) 12.dp else 7.dp)
                             .background(
                                 when {
-                                    isSelected -> RFilmColors.KodakAmber
+                                    isSelected -> accent
                                     isMajor -> RFilmColors.SilverCream.copy(alpha = 0.75f)
                                     else -> RFilmColors.MutedAluminum.copy(alpha = 0.5f)
                                 }
@@ -871,7 +894,7 @@ private fun EvCompensationDial(
                         }
                         Text(
                             text = label,
-                            color = if (isSelected) RFilmColors.KodakAmber else RFilmColors.MutedAluminum,
+                            color = if (isSelected) accent else RFilmColors.MutedAluminum,
                             fontSize = 9.sp,
                             fontFamily = FontFamily.Monospace,
                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
@@ -884,39 +907,39 @@ private fun EvCompensationDial(
 }
 
 @Composable
-private fun ManualExposureDeck(
+private fun ManualShutterDeck(
     capabilities: CameraCapabilities,
-    selectedIso: Int,
+    fixedFilmIso: Int,
     selectedShutterNs: Long,
     relativeEv: Float,
-    onIsoChange: (Int) -> Unit,
+    accent: Color,
     onShutterChange: (Long) -> Unit
 ) {
-    val isoStops = remember(capabilities) { capabilities.supportedIsoStops() }
     val shutterStops = remember(capabilities) { capabilities.supportedShutterStopsNs() }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        // Film-locked ASA badge + Center-Weighted Light Meter readout
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "SVJETLOMJER",
+                text = "FILM ISO $fixedFilmIso (FIKSNO)",
                 color = RFilmColors.MutedAluminum,
-                fontSize = 9.sp,
+                fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace
             )
             val meterColor = when {
                 abs(relativeEv) <= 0.35f -> RFilmColors.SilverCream
                 abs(relativeEv) >= 1.8f -> RFilmColors.MeterAlert
-                else -> RFilmColors.KodakAmber
+                else -> accent
             }
             Text(
-                text = "${AnalogStops.formatEv(relativeEv)} EV",
+                text = "CW ${AnalogStops.formatEv(relativeEv)} EV",
                 color = meterColor,
                 fontSize = 11.sp,
                 fontFamily = FontFamily.Monospace,
@@ -924,33 +947,7 @@ private fun ManualExposureDeck(
             )
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "ISO",
-                color = RFilmColors.MutedAluminum,
-                fontSize = 10.sp,
-                fontFamily = FontFamily.Monospace,
-                modifier = Modifier.width(34.dp)
-            )
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                isoStops.forEach { iso ->
-                    DialChip(
-                        label = iso.toString(),
-                        selected = iso == selectedIso,
-                        onClick = { onIsoChange(iso) }
-                    )
-                }
-            }
-        }
-
+        // Classic 35mm Shutter Speed Dial
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
@@ -960,7 +957,7 @@ private fun ManualExposureDeck(
                 color = RFilmColors.MutedAluminum,
                 fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace,
-                modifier = Modifier.width(34.dp)
+                modifier = Modifier.width(24.dp)
             )
             Row(
                 modifier = Modifier
@@ -972,6 +969,7 @@ private fun ManualExposureDeck(
                     DialChip(
                         label = AnalogStops.formatShutter(ns),
                         selected = ns == selectedShutterNs,
+                        accent = accent,
                         onClick = { onShutterChange(ns) }
                     )
                 }
@@ -981,22 +979,22 @@ private fun ManualExposureDeck(
 }
 
 @Composable
-private fun DialChip(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun DialChip(label: String, selected: Boolean, accent: Color, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(3.dp))
-            .background(if (selected) RFilmColors.KodakAmberDim else RFilmColors.ControlDeck)
+            .background(if (selected) accent.copy(alpha = 0.22f) else RFilmColors.ControlDeck)
             .border(
                 0.75.dp,
-                if (selected) RFilmColors.KodakAmber else RFilmColors.Hairline,
+                if (selected) accent else RFilmColors.Hairline,
                 RoundedCornerShape(3.dp)
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 9.dp, vertical = 5.dp)
+            .padding(horizontal = 9.dp, vertical = 6.dp)
     ) {
         Text(
             text = label,
-            color = if (selected) RFilmColors.KodakAmber else RFilmColors.SilverCream,
+            color = if (selected) accent else RFilmColors.SilverCream,
             fontSize = 11.sp,
             fontFamily = FontFamily.Monospace,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
@@ -1007,6 +1005,7 @@ private fun DialChip(label: String, selected: Boolean, onClick: () -> Unit) {
 @Composable
 private fun MechanicalShutterButton(
     isCapturing: Boolean,
+    accent: Color,
     onClick: () -> Unit
 ) {
     Box(
@@ -1020,7 +1019,7 @@ private fun MechanicalShutterButton(
     ) {
         if (isCapturing) {
             CircularProgressIndicator(
-                color = RFilmColors.KodakAmber,
+                color = accent,
                 strokeWidth = 2.5.dp,
                 modifier = Modifier.size(34.dp)
             )
@@ -1122,7 +1121,7 @@ fun CameraPermissionScreen(
                 .padding(horizontal = 10.dp, vertical = 4.dp)
         ) {
             Text(
-                text = "KODAK TRI-X 400",
+                text = "R-FILM ANALOG",
                 color = RFilmColors.Obsidian,
                 fontSize = 12.sp,
                 fontFamily = FontFamily.Monospace,

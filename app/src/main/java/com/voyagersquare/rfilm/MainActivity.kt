@@ -89,13 +89,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
-        // Restore last loaded film roll
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val savedFilm = FilmCatalog.byId(prefs.getString(KEY_ACTIVE_FILM_ID, null))
         uiState = uiState.copy(
             filmProfile = savedFilm,
-            availableFilms = FilmCatalog.all,
-            manualIso = savedFilm.nominalIso
+            availableFilms = FilmCatalog.all
         )
 
         stillProcessor = StillPhotoProcessor(applicationContext)
@@ -125,7 +123,6 @@ class MainActivity : ComponentActivity() {
                         onGlobalZoomChange = ::handleGlobalZoomChange,
                         onExposureModeChange = ::handleExposureModeChange,
                         onEvChange = ::handleEvChange,
-                        onManualIsoChange = ::handleManualIsoChange,
                         onManualShutterChange = ::handleManualShutterChange,
                         onToggleAeLock = ::handleToggleAeLock,
                         onRemeterManual = ::handleRemeterManual,
@@ -134,7 +131,7 @@ class MainActivity : ComponentActivity() {
                             uiState = uiState.copy(showGrid = !uiState.showGrid)
                         },
                         onTapFocus = { nx, ny ->
-                            cameraController?.triggerFocusAndMeter(nx, ny)
+                            cameraController?.triggerFocusOnly(nx, ny)
                         },
                         onShutterClick = ::triggerShutterCapture,
                         onOpenGallery = ::openLastPhotoInGallery
@@ -209,7 +206,6 @@ class MainActivity : ComponentActivity() {
             context = applicationContext,
             onCapabilitiesReady = { caps, rawSupported ->
                 runOnUiThread {
-                    val defaultIso = AnalogStops.nearestIsoStop(uiState.manualIso, caps.supportedIsoStops())
                     val defaultShutter = AnalogStops.nearestShutterStop(
                         uiState.manualShutterNs,
                         caps.supportedShutterStopsNs()
@@ -217,7 +213,6 @@ class MainActivity : ComponentActivity() {
                     uiState = uiState.copy(
                         capabilities = caps,
                         rawSupported = rawSupported,
-                        manualIso = defaultIso,
                         manualShutterNs = defaultShutter
                     )
                 }
@@ -252,10 +247,10 @@ class MainActivity : ComponentActivity() {
 
     private fun startCamera(st: SurfaceTexture) {
         val controller = cameraController ?: return
+        controller.setFilmNominalIso(uiState.filmProfile.nominalIso)
         controller.start(st)
         controller.setExposureMode(
             mode = uiState.exposureMode,
-            iso = uiState.manualIso,
             shutterNs = uiState.manualShutterNs,
             evSteps = uiState.capabilities.evToSteps(uiState.evCompensation)
         )
@@ -264,11 +259,12 @@ class MainActivity : ComponentActivity() {
     private fun handleSelectFilm(profile: FilmProfile) {
         if (profile.id == uiState.filmProfile.id) return
         uiState = uiState.copy(filmProfile = profile)
+        cameraController?.setFilmNominalIso(profile.nominalIso)
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_ACTIVE_FILM_ID, profile.id)
             .apply()
-        showStatusBanner("${profile.displayName} (${profile.subtitle})")
+        showStatusBanner("${profile.displayName} · ISO ${profile.nominalIso}")
     }
 
     private fun handleGlobalZoomChange(requestedZoom: Float) {
@@ -281,22 +277,19 @@ class MainActivity : ComponentActivity() {
         if (mode == uiState.exposureMode) return
         if (mode == ExposureMode.MANUAL) {
             val metered = uiState.liveTelemetry
-            val isoStops = uiState.capabilities.supportedIsoStops()
+            val fixedIso = uiState.filmProfile.nominalIso.coerceIn(uiState.capabilities.isoRange)
             val shutterStops = uiState.capabilities.supportedShutterStopsNs()
-            val snappedIso = AnalogStops.nearestIsoStop(metered.iso, isoStops)
-            val snappedShutter = AnalogStops.nearestShutterStop(metered.shutterNs, shutterStops)
+            val idealShutter = (metered.meteredExposureProduct / fixedIso.toDouble()).toLong()
+            val snappedShutter = AnalogStops.nearestShutterStop(idealShutter, shutterStops)
 
             uiState = uiState.copy(
                 exposureMode = ExposureMode.MANUAL,
                 aeLocked = false,
-                manualIso = snappedIso,
                 manualShutterNs = snappedShutter,
-                meteredBaselineIso = metered.iso,
-                meteredBaselineShutterNs = metered.shutterNs
+                meteredBaselineProduct = metered.meteredExposureProduct
             )
             cameraController?.setExposureMode(
                 mode = ExposureMode.MANUAL,
-                iso = snappedIso,
                 shutterNs = snappedShutter,
                 evSteps = 0
             )
@@ -304,7 +297,6 @@ class MainActivity : ComponentActivity() {
             uiState = uiState.copy(exposureMode = ExposureMode.AUTO)
             cameraController?.setExposureMode(
                 mode = ExposureMode.AUTO,
-                iso = uiState.manualIso,
                 shutterNs = uiState.manualShutterNs,
                 evSteps = uiState.capabilities.evToSteps(uiState.evCompensation)
             )
@@ -316,14 +308,9 @@ class MainActivity : ComponentActivity() {
         cameraController?.setEvCompensation(ev)
     }
 
-    private fun handleManualIsoChange(iso: Int) {
-        uiState = uiState.copy(manualIso = iso)
-        cameraController?.setManualExposure(iso, uiState.manualShutterNs)
-    }
-
     private fun handleManualShutterChange(shutterNs: Long) {
         uiState = uiState.copy(manualShutterNs = shutterNs)
-        cameraController?.setManualExposure(uiState.manualIso, shutterNs)
+        cameraController?.setManualShutter(shutterNs)
     }
 
     private fun handleToggleAeLock() {
@@ -333,19 +320,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleRemeterManual() {
-        val isoStops = uiState.capabilities.supportedIsoStops()
+        val fixedIso = uiState.filmProfile.nominalIso.coerceIn(uiState.capabilities.isoRange)
         val shutterStops = uiState.capabilities.supportedShutterStopsNs()
-        val targetIso = AnalogStops.nearestIsoStop(uiState.filmProfile.nominalIso, isoStops)
-        val equivalentShutter = (uiState.meteredBaselineShutterNs.toDouble() *
-            (uiState.meteredBaselineIso.toDouble() / targetIso.toDouble())).toLong()
-        val snappedShutter = AnalogStops.nearestShutterStop(equivalentShutter, shutterStops)
+        val idealShutter = (uiState.meteredBaselineProduct / fixedIso.toDouble()).toLong()
+        val snappedShutter = AnalogStops.nearestShutterStop(idealShutter, shutterStops)
 
-        uiState = uiState.copy(
-            manualIso = targetIso,
-            manualShutterNs = snappedShutter
-        )
-        cameraController?.setManualExposure(targetIso, snappedShutter)
-        showStatusBanner("ISO $targetIso · ${AnalogStops.formatShutter(snappedShutter)}")
+        uiState = uiState.copy(manualShutterNs = snappedShutter)
+        cameraController?.setManualShutter(snappedShutter)
+        showStatusBanner("ISO $fixedIso · ${AnalogStops.formatShutter(snappedShutter)}")
     }
 
     private fun handleToggleAspect() {
@@ -383,7 +365,7 @@ class MainActivity : ComponentActivity() {
                             frameCount = uiState.frameCount + 1,
                             lastThumbnail = result.thumbnail
                         )
-                        showStatusBanner("RAW ${result.equivalent35mm}mm → ${profile.code}")
+                        showStatusBanner("RAW ${result.equivalent35mm}mm · ISO ${rawPayload.iso} → ${profile.code}")
                     } catch (e: Exception) {
                         uiState = uiState.copy(isCapturing = false)
                         showStatusBanner("Greška obrade: ${e.message ?: "nepoznata"}")
@@ -402,7 +384,7 @@ class MainActivity : ComponentActivity() {
                             frameCount = uiState.frameCount + 1,
                             lastThumbnail = result.thumbnail
                         )
-                        showStatusBanner("${result.equivalent35mm}mm → ${profile.code}")
+                        showStatusBanner("${result.equivalent35mm}mm · ISO ${jpegPayload.iso} → ${profile.code}")
                     } catch (e: Exception) {
                         uiState = uiState.copy(isCapturing = false)
                         showStatusBanner("Greška obrade: ${e.message ?: "nepoznata"}")

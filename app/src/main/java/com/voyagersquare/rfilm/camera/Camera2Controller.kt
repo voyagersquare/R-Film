@@ -44,12 +44,15 @@ data class ZoomCapabilitiesState(
 )
 
 /**
- * Lifecycle-aware Camera2 controller engineered for multi-lens Leica / flagship devices
- * such as Xiaomi 17T Pro (15mm ultra-wide, 23mm Light Fusion 950 OIS main, 115mm 5x OIS periscope).
+ * Lifecycle-aware Camera2 controller engineered like a classic 35mm analog camera
+ * (Leica M6 / Nikon FM2 metering & fixed film-speed workflow):
  *
- * Automatically discovers all rear lenses, supports seamless optical lens switching + smooth
- * CONTROL_ZOOM_RATIO pinch zoom, hardware OIS, 16-bit linear RAW_SENSOR capture with exact zoom
- * crop parity, and automatic JPEG fallback where needed.
+ * - Center-Weighted Metering ONLY (60/40 center circle + outer frame weighting)
+ * - Tap-to-Focus controls AF ONLY so metering never jumps erratically on focus taps
+ * - Strict film-roll ISO limit (ISO 400 for Kodak Tri-X 400, ISO 200 for Harman Phoenix 200)
+ * - EMA-smoothed exposure meter + deterministic manual-locked still capture to prevent
+ *   HAL frame-to-frame exposure drift across consecutive shots
+ * - Multi-lens Leica optical switching + pinch zoom + OIS + 16-bit linear RAW_SENSOR pipeline
  */
 class Camera2Controller(
     private val context: Context,
@@ -84,6 +87,7 @@ class Camera2Controller(
     private var sensorOrientation: Int = 90
     private var oisSupported: Boolean = false
     private var lensAperture: Float = 0f
+    private var centerWeightedAeRegions: Array<MeteringRectangle>? = null
     private var capabilities: CameraCapabilities = CameraCapabilities()
 
     private var cameraDevice: CameraDevice? = null
@@ -94,7 +98,10 @@ class Camera2Controller(
     private var jpegImageReader: ImageReader? = null
     private var previewSize: Size = Size(1440, 1080)
 
-    // Current exposure state
+    // Analog film roll & exposure state
+    @Volatile
+    private var filmNominalIso: Int = 400
+
     @Volatile
     private var exposureMode: ExposureMode = ExposureMode.AUTO
 
@@ -105,10 +112,10 @@ class Camera2Controller(
     private var aeLocked: Boolean = false
 
     @Volatile
-    private var manualIso: Int = 400
+    private var manualShutterNs: Long = 4_000_000L
 
     @Volatile
-    private var manualShutterNs: Long = 4_000_000L
+    private var smoothedMeteredProduct: Double = 0.0
 
     @Volatile
     private var lastTelemetry: LiveTelemetry = LiveTelemetry()
@@ -159,10 +166,17 @@ class Camera2Controller(
     }
 
     /**
-     * Smoothly sets global zoom multiplier (e.g. 0.65x = 15mm, 1.0x = 23mm, 1.5x = 35mm, 5.0x = 115mm).
-     * Automatically switches physical Leica lenses when crossing optical boundaries, or updates
-     * CONTROL_ZOOM_RATIO instantaneously at 60fps within the same lens.
+     * Updates the loaded film stock's nominal ISO limit (e.g. 400 for Tri-X 400, 200 for Phoenix 200).
      */
+    fun setFilmNominalIso(nominalIso: Int) {
+        filmNominalIso = nominalIso.coerceAtLeast(50)
+        backgroundHandler?.post {
+            if (exposureMode == ExposureMode.MANUAL) {
+                updateRepeatingPreview()
+            }
+        }
+    }
+
     fun setGlobalZoom(requestedGlobalZoom: Float) {
         val handler = backgroundHandler ?: return
         handler.post {
@@ -172,26 +186,27 @@ class Camera2Controller(
         }
     }
 
-    fun setExposureMode(mode: ExposureMode, iso: Int, shutterNs: Long, evSteps: Int) {
+    fun setExposureMode(mode: ExposureMode, shutterNs: Long, evSteps: Int) {
         exposureMode = mode
-        manualIso = iso.coerceIn(capabilities.isoRange)
         manualShutterNs = shutterNs.coerceIn(capabilities.exposureTimeRangeNs)
         evCompSteps = evSteps.coerceIn(capabilities.minEvSteps, capabilities.maxEvSteps)
         if (mode == ExposureMode.MANUAL) {
             aeLocked = false
+        } else {
+            smoothedMeteredProduct = 0.0
         }
         backgroundHandler?.post { updateRepeatingPreview() }
     }
 
     fun setEvCompensation(ev: Float) {
         evCompSteps = capabilities.evToSteps(ev)
+        smoothedMeteredProduct = 0.0 // Reset smoothing immediately so EV dial feels instantaneous
         if (exposureMode == ExposureMode.AUTO) {
             backgroundHandler?.post { updateRepeatingPreview() }
         }
     }
 
-    fun setManualExposure(iso: Int, shutterNs: Long) {
-        manualIso = iso.coerceIn(capabilities.isoRange)
+    fun setManualShutter(shutterNs: Long) {
         manualShutterNs = shutterNs.coerceIn(capabilities.exposureTimeRangeNs)
         if (exposureMode == ExposureMode.MANUAL) {
             backgroundHandler?.post { updateRepeatingPreview() }
@@ -205,7 +220,11 @@ class Camera2Controller(
         }
     }
 
-    fun triggerFocusAndMeter(normalizedX: Float, normalizedY: Float) {
+    /**
+     * Classic analog tap-to-focus: sets AF region ONLY while keeping Center-Weighted AE untouched
+     * so focusing on a dark shadow or bright facade never skews exposure unpredictably.
+     */
+    fun triggerFocusOnly(normalizedX: Float, normalizedY: Float) {
         val handler = backgroundHandler ?: return
         handler.post {
             val session = captureSession ?: return@post
@@ -215,28 +234,23 @@ class Camera2Controller(
 
             val activeArray = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return@post
             val sensorPoint = mapViewTapToSensor(normalizedX, normalizedY, activeArray, sensorOrientation)
-            val halfW = (activeArray.width() * 0.08f).roundToInt().coerceAtLeast(64)
-            val halfH = (activeArray.height() * 0.08f).roundToInt().coerceAtLeast(64)
+            val halfW = (activeArray.width() * 0.07f).roundToInt().coerceAtLeast(64)
+            val halfH = (activeArray.height() * 0.07f).roundToInt().coerceAtLeast(64)
             val focusRect = Rect(
                 (sensorPoint.first - halfW).coerceIn(activeArray.left, activeArray.right - 1),
                 (sensorPoint.second - halfH).coerceIn(activeArray.top, activeArray.bottom - 1),
                 (sensorPoint.first + halfW).coerceIn(activeArray.left + 1, activeArray.right),
                 (sensorPoint.second + halfH).coerceIn(activeArray.top + 1, activeArray.bottom)
             )
-            val region = MeteringRectangle(focusRect, MeteringRectangle.METERING_WEIGHT_MAX - 100)
+            val afRegion = MeteringRectangle(focusRect, MeteringRectangle.METERING_WEIGHT_MAX - 100)
 
             try {
                 val afBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
                     addTarget(surface)
-                    applyExposureAndZoomSettings(this)
+                    applyExposureAndZoomSettings(this) // Preserves Center-Weighted AE!
                     set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO)
                     if ((chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0) > 0) {
-                        set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(region))
-                    }
-                    if (exposureMode == ExposureMode.AUTO &&
-                        (chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE) ?: 0) > 0
-                    ) {
-                        set(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(region))
+                        set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(afRegion))
                     }
                     set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START)
                 }
@@ -294,59 +308,212 @@ class Camera2Controller(
                 activeCapture = pending
             }
 
-            try {
-                val captureBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
-                    addTarget(targetReader.surface)
-                    applyExposureAndZoomSettings(this)
-                    set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
-
-                    if (useRaw) {
-                        set(
-                            CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE,
-                            CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE_OFF
-                        )
+            if (capabilities.supportsManualExposure) {
+                // Compute deterministic film-ISO-locked exposure so consecutive shots are 100% consistent
+                // and ISO strictly respects the loaded film's speed (400 for Tri-X, 200 for Phoenix).
+                val (lockedIso, lockedShutterNs) = if (exposureMode == ExposureMode.MANUAL) {
+                    filmNominalIso.coerceIn(capabilities.isoRange) to
+                        manualShutterNs.coerceIn(capabilities.exposureTimeRangeNs)
+                } else {
+                    val product = if (smoothedMeteredProduct > 0.0) {
+                        smoothedMeteredProduct
                     } else {
-                        set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_OFF)
-                        set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_MINIMAL)
-                        set(CaptureRequest.JPEG_QUALITY, 96.toByte())
+                        lastTelemetry.meteredExposureProduct
                     }
+                    AnalogStops.computeFilmLockedExposure(
+                        meteredExposureProduct = product,
+                        filmMaxIso = filmNominalIso,
+                        isoRange = capabilities.isoRange,
+                        shutterRangeNs = capabilities.exposureTimeRangeNs
+                    )
                 }
 
-                session.capture(
-                    captureBuilder.build(),
-                    object : CameraCaptureSession.CaptureCallback() {
-                        override fun onCaptureCompleted(
-                            session: CameraCaptureSession,
-                            request: CaptureRequest,
-                            result: TotalCaptureResult
-                        ) {
-                            synchronized(captureLock) {
-                                val current = activeCapture ?: return
-                                current.captureResult = result
-                                tryDispatchPendingCaptureLocked(current)
-                            }
-                        }
-
-                        override fun onCaptureFailed(
-                            session: CameraCaptureSession,
-                            request: CaptureRequest,
-                            failure: CaptureFailure
-                        ) {
-                            synchronized(captureLock) {
-                                val current = activeCapture ?: return
-                                activeCapture = null
-                                current.completed = true
-                                current.onFailure("Camera2 greška snimanja (${failure.reason})")
-                            }
-                        }
-                    },
-                    handler
+                if (exposureMode == ExposureMode.MANUAL) {
+                    // Sensor is already settled at exact manual ISO & shutter
+                    fireStillRequest(
+                        session = session,
+                        device = device,
+                        targetSurface = targetReader.surface,
+                        useRaw = useRaw,
+                        forcedManualIso = lockedIso,
+                        forcedManualShutterNs = lockedShutterNs,
+                        handler = handler
+                    )
+                } else {
+                    // Brief 1-frame hardware exposure settle before snapping to eliminate HAL 1-frame lag
+                    settleAndFireStillCapture(
+                        session = session,
+                        device = device,
+                        targetSurface = targetReader.surface,
+                        useRaw = useRaw,
+                        lockedIso = lockedIso,
+                        lockedShutterNs = lockedShutterNs,
+                        handler = handler
+                    )
+                }
+            } else {
+                // Fallback for auxiliary lenses without MANUAL_SENSOR: use Center-Weighted AE with AE lock
+                fireStillRequest(
+                    session = session,
+                    device = device,
+                    targetSurface = targetReader.surface,
+                    useRaw = useRaw,
+                    forcedManualIso = null,
+                    forcedManualShutterNs = null,
+                    handler = handler
                 )
-            } catch (e: Exception) {
-                synchronized(captureLock) { activeCapture = null }
-                Log.e(TAG, "Still capture request failed", e)
-                onFailure(e.message ?: "Greška pri okidanju")
             }
+        }
+    }
+
+    private fun settleAndFireStillCapture(
+        session: CameraCaptureSession,
+        device: CameraDevice,
+        targetSurface: Surface,
+        useRaw: Boolean,
+        lockedIso: Int,
+        lockedShutterNs: Long,
+        handler: Handler
+    ) {
+        val prevSurface = previewSurface
+        if (prevSurface == null) {
+            fireStillRequest(session, device, targetSurface, useRaw, lockedIso, lockedShutterNs, handler)
+            return
+        }
+
+        try {
+            val settleBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                addTarget(prevSurface)
+                applyZoomAndOisSettings(this)
+                set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+                set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
+                set(CaptureRequest.SENSOR_SENSITIVITY, lockedIso)
+                set(CaptureRequest.SENSOR_EXPOSURE_TIME, lockedShutterNs)
+                set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+            }
+
+            var fired = false
+            val fireOnce = {
+                if (!fired) {
+                    fired = true
+                    fireStillRequest(
+                        session = session,
+                        device = device,
+                        targetSurface = targetSurface,
+                        useRaw = useRaw,
+                        forcedManualIso = lockedIso,
+                        forcedManualShutterNs = lockedShutterNs,
+                        handler = handler
+                    )
+                }
+            }
+
+            // Safety timeout in case settle callback is delayed
+            handler.postDelayed({ fireOnce() }, 120L)
+
+            session.capture(
+                settleBuilder.build(),
+                object : CameraCaptureSession.CaptureCallback() {
+                    override fun onCaptureCompleted(
+                        session: CameraCaptureSession,
+                        request: CaptureRequest,
+                        result: TotalCaptureResult
+                    ) {
+                        fireOnce()
+                    }
+
+                    override fun onCaptureFailed(
+                        session: CameraCaptureSession,
+                        request: CaptureRequest,
+                        failure: CaptureFailure
+                    ) {
+                        fireOnce()
+                    }
+                },
+                handler
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "Exposure settle skipped, firing still directly", e)
+            fireStillRequest(session, device, targetSurface, useRaw, lockedIso, lockedShutterNs, handler)
+        }
+    }
+
+    private fun fireStillRequest(
+        session: CameraCaptureSession,
+        device: CameraDevice,
+        targetSurface: Surface,
+        useRaw: Boolean,
+        forcedManualIso: Int?,
+        forcedManualShutterNs: Long?,
+        handler: Handler
+    ) {
+        try {
+            val captureBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                addTarget(targetSurface)
+                applyZoomAndOisSettings(this)
+                set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+                set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+
+                if (forcedManualIso != null && forcedManualShutterNs != null) {
+                    set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
+                    set(CaptureRequest.SENSOR_SENSITIVITY, forcedManualIso)
+                    set(CaptureRequest.SENSOR_EXPOSURE_TIME, forcedManualShutterNs)
+                } else {
+                    applyCenterWeightedAutoExposure(this, forceLock = true)
+                }
+
+                if (useRaw) {
+                    set(
+                        CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE,
+                        CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE_OFF
+                    )
+                } else {
+                    set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_OFF)
+                    set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_MINIMAL)
+                    set(CaptureRequest.JPEG_QUALITY, 96.toByte())
+                }
+            }
+
+            session.capture(
+                captureBuilder.build(),
+                object : CameraCaptureSession.CaptureCallback() {
+                    override fun onCaptureCompleted(
+                        session: CameraCaptureSession,
+                        request: CaptureRequest,
+                        result: TotalCaptureResult
+                    ) {
+                        synchronized(captureLock) {
+                            val current = activeCapture ?: return
+                            current.captureResult = result
+                            tryDispatchPendingCaptureLocked(current)
+                        }
+                        // Resume normal live Center-Weighted preview immediately
+                        updateRepeatingPreview()
+                    }
+
+                    override fun onCaptureFailed(
+                        session: CameraCaptureSession,
+                        request: CaptureRequest,
+                        failure: CaptureFailure
+                    ) {
+                        synchronized(captureLock) {
+                            val current = activeCapture ?: return
+                            activeCapture = null
+                            current.completed = true
+                            current.onFailure("Camera2 greška snimanja (${failure.reason})")
+                        }
+                        updateRepeatingPreview()
+                    }
+                },
+                handler
+            )
+        } catch (e: Exception) {
+            synchronized(captureLock) {
+                val current = activeCapture
+                activeCapture = null
+                current?.onFailure(e.message ?: "Greška pri okidanju")
+            }
+            updateRepeatingPreview()
         }
     }
 
@@ -408,13 +575,6 @@ class Camera2Controller(
         val (minZ, maxZ) = ZoomResolver.globalZoomBounds(rearLenses)
         minGlobalZoom = minZ
         maxGlobalZoom = maxZ
-
-        Log.i(
-            TAG,
-            "Discovered ${rearLenses.size} rear lenses: ${
-                rearLenses.joinToString { "id=${it.cameraId}(${it.equivalent35mm}mm, raw=${it.supportsRaw}, zoom=${it.minZoomRatio}..${it.maxZoomRatio})" }
-            }"
-        )
     }
 
     private fun applyResolvedTarget(resolved: ResolvedZoomTarget, forceReopen: Boolean) {
@@ -428,6 +588,7 @@ class Camera2Controller(
         dispatchZoomState()
 
         if (switchingPhysicalLens) {
+            smoothedMeteredProduct = 0.0
             closeCamera()
             openLens(resolved.lens)
         } else {
@@ -479,6 +640,7 @@ class Camera2Controller(
             val oisModes = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
             oisSupported = oisModes?.contains(CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON) == true
             lensAperture = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES)?.firstOrNull() ?: 0f
+            centerWeightedAeRegions = buildCenterWeightedAeRegions(chars)
 
             val caps = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: IntArray(0)
             val streamMap = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
@@ -518,6 +680,47 @@ class Camera2Controller(
         }
     }
 
+    /**
+     * Constructs classic 60/40 Center-Weighted AE metering regions (Leica M6 / Nikon FM2 style).
+     * When the HAL supports >= 2 AE regions, combines a high-weight central 42% circle zone (850)
+     * with a low-weight full-frame surround (150); otherwise uses a centered 48% zone (900).
+     */
+    private fun buildCenterWeightedAeRegions(chars: CameraCharacteristics): Array<MeteringRectangle>? {
+        val maxAe = chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE) ?: 0
+        val active = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return null
+        if (maxAe <= 0) return null
+
+        val w = active.width()
+        val h = active.height()
+        val cx = active.centerX()
+        val cy = active.centerY()
+
+        return if (maxAe >= 2) {
+            val halfW = (w * 0.21f).roundToInt().coerceAtLeast(32)
+            val halfH = (h * 0.21f).roundToInt().coerceAtLeast(32)
+            val centerRect = Rect(
+                (cx - halfW).coerceAtLeast(active.left),
+                (cy - halfH).coerceAtLeast(active.top),
+                (cx + halfW).coerceAtMost(active.right),
+                (cy + halfH).coerceAtMost(active.bottom)
+            )
+            arrayOf(
+                MeteringRectangle(centerRect, 850),
+                MeteringRectangle(active, 150)
+            )
+        } else {
+            val halfW = (w * 0.24f).roundToInt().coerceAtLeast(32)
+            val halfH = (h * 0.24f).roundToInt().coerceAtLeast(32)
+            val centerRect = Rect(
+                (cx - halfW).coerceAtLeast(active.left),
+                (cy - halfH).coerceAtLeast(active.top),
+                (cx + halfW).coerceAtMost(active.right),
+                (cy + halfH).coerceAtMost(active.bottom)
+            )
+            arrayOf(MeteringRectangle(centerRect, 900))
+        }
+    }
+
     private fun setupStillImageReaders(
         streamMap: android.hardware.camera2.params.StreamConfigurationMap?,
         lensSupportsRaw: Boolean
@@ -529,7 +732,6 @@ class Camera2Controller(
 
         val handler = backgroundHandler ?: return
 
-        // Always configure a clean JPEG reader (used for fallback & logical cross-lens zoom boundaries)
         val jpegSizes = streamMap?.getOutputSizes(ImageFormat.JPEG) ?: arrayOf(Size(4000, 3000))
         val bestJpeg = jpegSizes
             .filter { maxOf(it.width, it.height) <= 4608 }
@@ -547,7 +749,6 @@ class Camera2Controller(
             }, handler)
         }
 
-        // Configure 16-bit linear RAW_SENSOR reader if lens supports RAW (preferring 4-in-1 Super Pixel ~12MP)
         if (lensSupportsRaw) {
             val rawSizes = streamMap?.getOutputSizes(ImageFormat.RAW_SENSOR)
             if (!rawSizes.isNullOrEmpty()) {
@@ -556,7 +757,6 @@ class Camera2Controller(
                     .maxByOrNull { it.width.toLong() * it.height.toLong() }
                     ?: rawSizes.minByOrNull { it.width.toLong() * it.height.toLong() }!!
 
-                Log.i(TAG, "Configured RAW16 reader: ${bestRaw.width}x${bestRaw.height} + JPEG ${bestJpeg.width}x${bestJpeg.height}")
                 rawImageReader = ImageReader.newInstance(bestRaw.width, bestRaw.height, ImageFormat.RAW_SENSOR, 2).apply {
                     setOnImageAvailableListener({ reader ->
                         val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
@@ -599,7 +799,7 @@ class Camera2Controller(
 
         val chars = characteristics ?: return
         val rotation = computePhotoRotationDegrees(sensorOrientation, pending.deviceRotationDegrees)
-        val iso = result.get(TotalCaptureResult.SENSOR_SENSITIVITY) ?: lastTelemetry.iso
+        val iso = result.get(TotalCaptureResult.SENSOR_SENSITIVITY) ?: filmNominalIso
         val shutterNs = result.get(TotalCaptureResult.SENSOR_EXPOSURE_TIME) ?: lastTelemetry.shutterNs
         val aperture = result.get(TotalCaptureResult.LENS_APERTURE) ?: pending.aperture
 
@@ -792,7 +992,6 @@ class Camera2Controller(
                     }
 
                     override fun onConfigureFailed(session: CameraCaptureSession) {
-                        // Retry without RAW surface if a specific auxiliary lens rejects dual RAW+JPEG
                         if (rawImageReader != null) {
                             Log.w(TAG, "Dual RAW+JPEG session failed; retrying JPEG-only session")
                             rawImageReader?.close()
@@ -831,10 +1030,7 @@ class Camera2Controller(
         }
     }
 
-    private fun applyExposureAndZoomSettings(builder: CaptureRequest.Builder) {
-        builder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-
-        // Enable optical image stabilization (OIS) for crisp handheld shots on 23mm & 115mm periscope
+    private fun applyZoomAndOisSettings(builder: CaptureRequest.Builder) {
         if (oisSupported) {
             builder.set(
                 CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
@@ -842,7 +1038,6 @@ class Camera2Controller(
             )
         }
 
-        // Apply optical/digital zoom ratio (Android 11+ CONTROL_ZOOM_RATIO, API 29 crop fallback)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val lens = currentLens
             val clampedZoom = if (lens != null) {
@@ -864,15 +1059,27 @@ class Camera2Controller(
                 )
             }
         }
+    }
+
+    private fun applyCenterWeightedAutoExposure(builder: CaptureRequest.Builder, forceLock: Boolean) {
+        builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+        builder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, evCompSteps)
+        builder.set(CaptureRequest.CONTROL_AE_LOCK, forceLock || aeLocked)
+        centerWeightedAeRegions?.let { regions ->
+            builder.set(CaptureRequest.CONTROL_AE_REGIONS, regions)
+        }
+    }
+
+    private fun applyExposureAndZoomSettings(builder: CaptureRequest.Builder) {
+        builder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+        applyZoomAndOisSettings(builder)
 
         if (exposureMode == ExposureMode.MANUAL && capabilities.supportsManualExposure) {
             builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
-            builder.set(CaptureRequest.SENSOR_SENSITIVITY, manualIso)
+            builder.set(CaptureRequest.SENSOR_SENSITIVITY, filmNominalIso.coerceIn(capabilities.isoRange))
             builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, manualShutterNs)
         } else {
-            builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
-            builder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, evCompSteps)
-            builder.set(CaptureRequest.CONTROL_AE_LOCK, aeLocked)
+            applyCenterWeightedAutoExposure(builder, forceLock = false)
         }
     }
 
@@ -882,13 +1089,44 @@ class Camera2Controller(
             request: CaptureRequest,
             result: TotalCaptureResult
         ) {
+            val sensorIso = result.get(TotalCaptureResult.SENSOR_SENSITIVITY) ?: return
+            val sensorShutter = result.get(TotalCaptureResult.SENSOR_EXPOSURE_TIME) ?: return
+            val boostPct = (result.get(TotalCaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST) ?: 100)
+                .coerceIn(100, 800)
+
+            val instantProduct = sensorIso.toDouble() * sensorShutter.toDouble() * (boostPct / 100.0)
+
+            if (exposureMode == ExposureMode.AUTO) {
+                smoothedMeteredProduct = if (smoothedMeteredProduct <= 0.0 || aeLocked) {
+                    if (smoothedMeteredProduct <= 0.0) instantProduct else smoothedMeteredProduct
+                } else {
+                    // Exponential moving average eliminates single-frame HAL metering jitter
+                    smoothedMeteredProduct * 0.72 + instantProduct * 0.28
+                }
+            }
+
             val now = System.currentTimeMillis()
             if (now - lastTelemetryDispatchMs < 150L) return
             lastTelemetryDispatchMs = now
 
-            val iso = result.get(TotalCaptureResult.SENSOR_SENSITIVITY) ?: lastTelemetry.iso
-            val shutter = result.get(TotalCaptureResult.SENSOR_EXPOSURE_TIME) ?: lastTelemetry.shutterNs
-            val telemetry = LiveTelemetry(iso = iso, shutterNs = shutter, aeLocked = aeLocked)
+            val activeProduct = if (smoothedMeteredProduct > 0.0) smoothedMeteredProduct else instantProduct
+            val (displayIso, displayShutter) = if (exposureMode == ExposureMode.MANUAL) {
+                filmNominalIso.coerceIn(capabilities.isoRange) to manualShutterNs
+            } else {
+                AnalogStops.computeFilmLockedExposure(
+                    meteredExposureProduct = activeProduct,
+                    filmMaxIso = filmNominalIso,
+                    isoRange = capabilities.isoRange,
+                    shutterRangeNs = capabilities.exposureTimeRangeNs
+                )
+            }
+
+            val telemetry = LiveTelemetry(
+                iso = displayIso,
+                shutterNs = displayShutter,
+                meteredExposureProduct = activeProduct,
+                aeLocked = aeLocked
+            )
             lastTelemetry = telemetry
             onTelemetryUpdated(telemetry)
         }
@@ -907,8 +1145,8 @@ class Camera2Controller(
             minEvSteps = evRange?.lower ?: -6,
             maxEvSteps = evRange?.upper ?: 6,
             evStepSize = evStepRational?.toFloat() ?: (1f / 3f),
-            isoRange = if (isoRangeObj != null) isoRangeObj.lower..isoRangeObj.upper else 100..3200,
-            exposureTimeRangeNs = if (expRangeObj != null) expRangeObj.lower..expRangeObj.upper else 125_000L..500_000_000L,
+            isoRange = if (isoRangeObj != null) isoRangeObj.lower..isoRangeObj.upper else 50..3200,
+            exposureTimeRangeNs = if (expRangeObj != null) expRangeObj.lower..expRangeObj.upper else 50_000L..500_000_000L,
             supportsManualExposure = supportsManual
         )
     }

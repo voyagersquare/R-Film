@@ -6,6 +6,7 @@ package com.voyagersquare.rfilm.film
  * Calibration sources:
  * 1. Kodak Alaris Technical Data F-4017 (Oct 2021)
  * 2. Visual calibration from Lomography & Flickr Kodak Tri-X 400 35mm galleries
+ * 3. Daylight field test calibration on Xiaomi 17T Pro (Light Fusion 950 16-bit RAW)
  */
 object KodakTriX400 {
     val Profile = FilmProfile(
@@ -22,17 +23,17 @@ object KodakTriX400 {
         spectralGreen = 0.48f,
         spectralBlue = 0.27f,
         // H&D tone curve tuned for D-76 / HC-110 punchy midtones & smooth shoulder
-        exposureScale = 1.06f,
-        toeStrength = 0.22f,
-        contrast = 1.32f,
+        exposureScale = 1.15f,
+        toeStrength = 0.20f,
+        contrast = 1.34f,
         pivot = 0.44f,
-        shoulderRollOff = 0.28f,
-        blackFloor = 0.022f,
-        whitePoint = 0.988f,
-        // 35mm cubic silver-halide grain (RMS 17 character)
-        grainStrength = 0.078f,
-        grainClumpMix = 0.42f,
-        grainDensityCells = 1150.0f,
+        shoulderRollOff = 0.26f,
+        blackFloor = 0.018f,
+        whitePoint = 0.990f,
+        // Slightly larger, tactile 35mm cubic silver-halide grain (RMS 17 character)
+        grainStrength = 0.092f,
+        grainClumpMix = 0.46f,
+        grainDensityCells = 840.0f,
         colorGrainChroma = 0.0f,
         // Micro-contrast & monochrome highlight glow
         acutance = 0.22f,
