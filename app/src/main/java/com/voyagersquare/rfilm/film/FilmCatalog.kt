@@ -1,0 +1,15 @@
+package com.voyagersquare.rfilm.film
+
+/**
+ * Registry of all available analog film emulsions in R-Film.
+ */
+object FilmCatalog {
+    val all: List<FilmProfile> = listOf(
+        KodakTriX400.Profile,
+        HarmanPhoenix200.Profile
+    )
+
+    fun byId(id: String?): FilmProfile {
+        return all.firstOrNull { it.id == id } ?: KodakTriX400.Profile
+    }
+}

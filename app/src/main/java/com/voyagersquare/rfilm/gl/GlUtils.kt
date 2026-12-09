@@ -3,6 +3,7 @@ package com.voyagersquare.rfilm.gl
 import android.opengl.GLES30
 import android.util.Log
 import com.voyagersquare.rfilm.film.FilmProfile
+import com.voyagersquare.rfilm.film.RawColorScience
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -76,6 +77,7 @@ object GlUtils {
         val aspectX = outWidth.toFloat() / minDim
         val aspectY = outHeight.toFloat() / minDim
 
+        setUniform1f(program, "uIsColor", if (profile.isColor) 1.0f else 0.0f)
         setUniform3f(program, "uSpectralWeights", profile.spectralRed, profile.spectralGreen, profile.spectralBlue)
         setUniform1f(program, "uExposureScale", profile.exposureScale)
         setUniform1f(program, "uToeStrength", profile.toeStrength)
@@ -87,10 +89,23 @@ object GlUtils {
         setUniform1f(program, "uGrainStrength", profile.grainStrength)
         setUniform1f(program, "uGrainClumpMix", profile.grainClumpMix)
         setUniform1f(program, "uGrainDensityCells", profile.grainDensityCells)
+        setUniform1f(program, "uColorGrainChroma", profile.colorGrainChroma)
         setUniform1f(program, "uAcutance", profile.acutance)
         setUniform1f(program, "uBloomStrength", profile.bloomStrength)
         setUniform1f(program, "uBloomThreshold", profile.bloomThreshold)
+        setUniform3f(program, "uHalationTint", profile.halationTintR, profile.halationTintG, profile.halationTintB)
         setUniform1f(program, "uVignetteStrength", profile.vignetteStrength)
+
+        val matLoc = GLES30.glGetUniformLocation(program, "uColorMatrix")
+        if (matLoc >= 0) {
+            val colMajor = RawColorScience.toColumnMajor(profile.colorMatrix)
+            GLES30.glUniformMatrix3fv(matLoc, 1, false, colMajor, 0)
+        }
+        setUniform3f(program, "uChannelGamma", profile.channelGammaR, profile.channelGammaG, profile.channelGammaB)
+        setUniform1f(program, "uSaturation", profile.saturation)
+        setUniform1f(program, "uWarmYellowShift", profile.warmYellowShift)
+        setUniform1f(program, "uCyanSkyBias", profile.cyanSkyBias)
+        setUniform3f(program, "uShadowTint", profile.shadowTintR, profile.shadowTintG, profile.shadowTintB)
         setUniform3f(program, "uPaperTint", profile.paperTintR, profile.paperTintG, profile.paperTintB)
         setUniform1f(program, "uGrainSeed", grainSeed)
         setUniform2f(program, "uOutputAspect", aspectX, aspectY)

@@ -463,7 +463,7 @@ class StillPhotoProcessor(private val context: Context) {
         val thumbnail = Bitmap.createScaledBitmap(bitmap, thumbW, thumbH, true)
 
         val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val filename = "RFILM_TRIX400_${equivalent35mm}mm_$timestamp.jpg"
+        val filename = "RFILM_${profile.fileTag}_${equivalent35mm}mm_$timestamp.jpg"
 
         val tempFile = File(context.cacheDir, filename)
         try {

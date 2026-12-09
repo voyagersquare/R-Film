@@ -1,6 +1,7 @@
 package com.voyagersquare.rfilm
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -25,6 +26,8 @@ import com.voyagersquare.rfilm.camera.AnalogStops
 import com.voyagersquare.rfilm.camera.Camera2Controller
 import com.voyagersquare.rfilm.camera.ExposureMode
 import com.voyagersquare.rfilm.camera.FrameAspect
+import com.voyagersquare.rfilm.film.FilmCatalog
+import com.voyagersquare.rfilm.film.FilmProfile
 import com.voyagersquare.rfilm.film.KodakTriX400
 import com.voyagersquare.rfilm.gl.PreviewRenderer
 import com.voyagersquare.rfilm.gl.StillPhotoProcessor
@@ -40,11 +43,19 @@ import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
 
+    companion object {
+        private const val PREFS_NAME = "rfilm_prefs"
+        private const val KEY_ACTIVE_FILM_ID = "active_film_id"
+    }
+
     private var hasCameraPermission by mutableStateOf(false)
     private var permissionPermanentlyDenied by mutableStateOf(false)
 
     private var uiState by mutableStateOf(
-        CameraUiState(filmProfile = KodakTriX400.Profile)
+        CameraUiState(
+            filmProfile = KodakTriX400.Profile,
+            availableFilms = FilmCatalog.all
+        )
     )
 
     private var cameraController: Camera2Controller? = null
@@ -78,6 +89,15 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
+        // Restore last loaded film roll
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val savedFilm = FilmCatalog.byId(prefs.getString(KEY_ACTIVE_FILM_ID, null))
+        uiState = uiState.copy(
+            filmProfile = savedFilm,
+            availableFilms = FilmCatalog.all,
+            manualIso = savedFilm.nominalIso
+        )
+
         stillProcessor = StillPhotoProcessor(applicationContext)
         hasCameraPermission = ContextCompat.checkSelfPermission(
             this,
@@ -101,6 +121,7 @@ class MainActivity : ComponentActivity() {
                         onRendererCreated = { renderer ->
                             previewRenderer = renderer
                         },
+                        onSelectFilm = ::handleSelectFilm,
                         onGlobalZoomChange = ::handleGlobalZoomChange,
                         onExposureModeChange = ::handleExposureModeChange,
                         onEvChange = ::handleEvChange,
@@ -240,6 +261,16 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    private fun handleSelectFilm(profile: FilmProfile) {
+        if (profile.id == uiState.filmProfile.id) return
+        uiState = uiState.copy(filmProfile = profile)
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_ACTIVE_FILM_ID, profile.id)
+            .apply()
+        showStatusBanner("${profile.displayName} (${profile.subtitle})")
+    }
+
     private fun handleGlobalZoomChange(requestedZoom: Float) {
         val clamped = requestedZoom.coerceIn(uiState.minGlobalZoom, uiState.maxGlobalZoom)
         uiState = uiState.copy(currentGlobalZoom = clamped)
@@ -304,7 +335,7 @@ class MainActivity : ComponentActivity() {
     private fun handleRemeterManual() {
         val isoStops = uiState.capabilities.supportedIsoStops()
         val shutterStops = uiState.capabilities.supportedShutterStopsNs()
-        val targetIso = AnalogStops.nearestIsoStop(KodakTriX400.Profile.nominalIso, isoStops)
+        val targetIso = AnalogStops.nearestIsoStop(uiState.filmProfile.nominalIso, isoStops)
         val equivalentShutter = (uiState.meteredBaselineShutterNs.toDouble() *
             (uiState.meteredBaselineIso.toDouble() / targetIso.toDouble())).toLong()
         val snappedShutter = AnalogStops.nearestShutterStop(equivalentShutter, shutterStops)
@@ -352,7 +383,7 @@ class MainActivity : ComponentActivity() {
                             frameCount = uiState.frameCount + 1,
                             lastThumbnail = result.thumbnail
                         )
-                        showStatusBanner("RAW ${result.equivalent35mm}mm → TRI-X 400")
+                        showStatusBanner("RAW ${result.equivalent35mm}mm → ${profile.code}")
                     } catch (e: Exception) {
                         uiState = uiState.copy(isCapturing = false)
                         showStatusBanner("Greška obrade: ${e.message ?: "nepoznata"}")
@@ -371,7 +402,7 @@ class MainActivity : ComponentActivity() {
                             frameCount = uiState.frameCount + 1,
                             lastThumbnail = result.thumbnail
                         )
-                        showStatusBanner("${result.equivalent35mm}mm → TRI-X 400")
+                        showStatusBanner("${result.equivalent35mm}mm → ${profile.code}")
                     } catch (e: Exception) {
                         uiState = uiState.copy(isCapturing = false)
                         showStatusBanner("Greška obrade: ${e.message ?: "nepoznata"}")

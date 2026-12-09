@@ -90,6 +90,7 @@ import kotlin.math.roundToInt
 
 data class CameraUiState(
     val filmProfile: FilmProfile,
+    val availableFilms: List<FilmProfile> = emptyList(),
     val rawSupported: Boolean = false,
     val capabilities: CameraCapabilities = CameraCapabilities(),
     val focalPresets: List<FocalPreset> = listOf(FocalPreset("23", 23, 1.0f, true)),
@@ -119,6 +120,7 @@ fun CameraScreen(
     uiState: CameraUiState,
     onSurfaceTextureReady: (SurfaceTexture) -> Unit,
     onRendererCreated: (PreviewRenderer) -> Unit,
+    onSelectFilm: (FilmProfile) -> Unit,
     onGlobalZoomChange: (Float) -> Unit,
     onExposureModeChange: (ExposureMode) -> Unit,
     onEvChange: (Float) -> Unit,
@@ -136,6 +138,7 @@ fun CameraScreen(
     var focusTapPoint by remember { mutableStateOf<Offset?>(null) }
     var viewfinderSize by remember { mutableStateOf(IntSize.Zero) }
     var showZoomHud by remember { mutableStateOf(false) }
+    var showFilmPicker by remember { mutableStateOf(false) }
 
     val latestZoom by rememberUpdatedState(uiState.currentGlobalZoom)
     val latestMinZoom by rememberUpdatedState(uiState.minGlobalZoom)
@@ -165,9 +168,14 @@ fun CameraScreen(
             .navigationBarsPadding(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // 1. TOP ENGRAVED FILM & TELEMETRY BAR
+        // 1. TOP ENGRAVED FILM & TELEMETRY BAR (tap film canister badge to switch film roll)
         TopCameraStrip(
             uiState = uiState,
+            pickerExpanded = showFilmPicker,
+            onToggleFilmPicker = {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                showFilmPicker = !showFilmPicker
+            },
             onToggleAspect = {
                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onToggleAspect()
@@ -177,6 +185,19 @@ fun CameraScreen(
                 onToggleGrid()
             }
         )
+
+        // Analog Film Roll Drawer (Kodak Tri-X 400 / Harman Phoenix 200 / future stocks)
+        AnimatedVisibility(visible = showFilmPicker && uiState.availableFilms.size > 1) {
+            FilmRollSelectorStrip(
+                films = uiState.availableFilms,
+                activeFilm = uiState.filmProfile,
+                onSelectFilm = { chosen ->
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onSelectFilm(chosen)
+                    showFilmPicker = false
+                }
+            )
+        }
 
         // 2. LIVE OPTICAL VIEWFINDER (KODAK TRI-X 400 GPU PREVIEW + PINCH ZOOM + TAP FOCUS)
         Box(
@@ -598,9 +619,12 @@ private fun FocalLengthSelectorBar(
 @Composable
 private fun TopCameraStrip(
     uiState: CameraUiState,
+    pickerExpanded: Boolean,
+    onToggleFilmPicker: () -> Unit,
     onToggleAspect: () -> Unit,
     onToggleGrid: () -> Unit
 ) {
+    val filmAccent = Color(uiState.filmProfile.accentColorArgb)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -609,10 +633,14 @@ private fun TopCameraStrip(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
+            // Interactive film canister badge (tap to switch loaded film roll)
+            Row(
                 modifier = Modifier
-                    .background(RFilmColors.KodakAmber, RoundedCornerShape(2.dp))
-                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(filmAccent)
+                    .clickable(onClick = onToggleFilmPicker)
+                    .padding(horizontal = 7.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = uiState.filmProfile.code,
@@ -620,6 +648,13 @@ private fun TopCameraStrip(
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.ExtraBold
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = if (pickerExpanded) "▴" else "▾",
+                    color = RFilmColors.Obsidian,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold
                 )
             }
             Spacer(modifier = Modifier.width(8.dp))
@@ -634,12 +669,12 @@ private fun TopCameraStrip(
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = "RAW",
-                    color = RFilmColors.KodakAmber,
+                    color = filmAccent,
                     fontSize = 9.sp,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier
-                        .border(0.75.dp, RFilmColors.KodakAmber.copy(alpha = 0.7f), RoundedCornerShape(2.dp))
+                        .border(0.75.dp, filmAccent.copy(alpha = 0.7f), RoundedCornerShape(2.dp))
                         .padding(horizontal = 4.dp, vertical = 1.dp)
                 )
             }
@@ -656,6 +691,64 @@ private fun TopCameraStrip(
                 active = uiState.showGrid,
                 onClick = onToggleGrid
             )
+        }
+    }
+}
+
+@Composable
+private fun FilmRollSelectorStrip(
+    films: List<FilmProfile>,
+    activeFilm: FilmProfile,
+    onSelectFilm: (FilmProfile) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(RFilmColors.BodyMatte)
+            .border(0.5.dp, RFilmColors.Hairline)
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        films.forEach { film ->
+            val selected = film.id == activeFilm.id
+            val accent = Color(film.accentColorArgb)
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(if (selected) accent.copy(alpha = 0.16f) else RFilmColors.ControlDeck)
+                    .border(
+                        1.dp,
+                        if (selected) accent else RFilmColors.Hairline,
+                        RoundedCornerShape(4.dp)
+                    )
+                    .clickable { onSelectFilm(film) }
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(width = 4.dp, height = 26.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(accent)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Column {
+                    Text(
+                        text = film.displayName,
+                        color = if (selected) accent else RFilmColors.SilverCream,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = film.subtitle,
+                        color = RFilmColors.MutedAluminum,
+                        fontSize = 9.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+            }
         }
     }
 }
