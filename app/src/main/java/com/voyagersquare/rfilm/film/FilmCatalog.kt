@@ -6,7 +6,8 @@ package com.voyagersquare.rfilm.film
 object FilmCatalog {
     val all: List<FilmProfile> = listOf(
         KodakTriX400.Profile,
-        HarmanPhoenix200.Profile
+        HarmanPhoenix200.Profile,
+        LomoChromeMetropolis.Profile
     )
 
     fun byId(id: String?): FilmProfile {

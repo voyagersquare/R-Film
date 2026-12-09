@@ -34,9 +34,11 @@ object TriXShaderSources {
         uniform mat3 uColorMatrix;
         uniform vec3 uChannelGamma;
         uniform float uSaturation;
+        uniform float uRedOrangePreserve;
         uniform float uWarmYellowShift;
         uniform float uCyanSkyBias;
         uniform vec3 uShadowTint;
+        uniform vec3 uMidtoneTint;
         uniform vec3 uPaperTint;
         uniform float uGrainSeed;
         uniform vec2 uOutputAspect;
@@ -153,9 +155,9 @@ object TriXShaderSources {
             return clamp(1.0 - uVignetteStrength * r2 * 0.5, 0.68, 1.0);
         }
 
-        // Complete C-41 color negative development stage (used by Harman Phoenix 200 & future color stocks)
+        // Complete C-41 color negative development stage (Harman Phoenix 200, LomoChrome Metropolis, etc.)
         vec3 developColorNegative(vec3 linearRgb, vec2 frameUv) {
-            // 1. Maskless C-41 dye matrix + per-channel spectral gamma
+            // 1. Dye matrix + per-channel spectral gamma
             vec3 dyeRgb = max(uColorMatrix * linearRgb, vec3(0.0));
             dyeRgb = vec3(
                 pow(dyeRgb.r, uChannelGamma.r),
@@ -180,17 +182,30 @@ object TriXShaderSources {
             col.g += skyBlueMask * uCyanSkyBias * 0.15;
             col.r -= skyBlueMask * uCyanSkyBias * 0.06;
 
-            // 4. Punchy analog saturation (tapered softly in specular highlights to avoid clipping)
+            // 4. Analog saturation with optional selective red/orange & skin preservation (LomoChrome Metropolis)
             float luma1 = dot(col, vec3(0.299, 0.587, 0.114));
             float hiProtect = 1.0 - 0.35 * smoothstep(0.75, 0.98, luma1);
-            float effSat = mix(1.0, uSaturation, hiProtect);
+            float baseSat = (uSaturation > 1.0) ? mix(1.0, uSaturation, hiProtect)
+                                                : uSaturation * (1.0 - 0.14 * smoothstep(0.68, 0.98, luma1));
+
+            float effSat = baseSat;
+            if (uRedOrangePreserve > 0.01) {
+                // Strong red/orange accent preservation (red coats, brick, taillights, signs)
+                float redPop = clamp((col.r - max(col.g * 0.86, col.b)) * 2.5, 0.0, 1.0);
+                // Natural warm skin retention (keeps portraits balanced rather than dead grey)
+                float skinWarm = clamp((col.r - col.b) * 1.5, 0.0, 1.0) *
+                    smoothstep(0.15, 0.65, col.g) * smoothstep(0.30, 0.82, luma1);
+                float keepFactor = clamp(max(redPop, skinWarm * 0.52) * uRedOrangePreserve, 0.0, 1.0);
+                effSat = mix(baseSat, max(baseSat, 0.94), keepFactor);
+            }
             col = mix(vec3(luma1), col, effSat);
 
-            // 5. Shadow base cast (e.g. Phoenix deep olive-green shadows) & warm ivory highlight print tint
-            float shadowWeight = pow(1.0 - clamp(luma1, 0.0, 1.0), 2.6);
-            col = col * uPaperTint + uShadowTint * shadowWeight;
+            // 5. Shadow base cast, subtle midtone cinema veil & highlight paper tint
+            float shadowWeight = pow(1.0 - clamp(luma1, 0.0, 1.0), 2.5);
+            float midWeight = clamp(4.0 * luma1 * (1.0 - luma1), 0.0, 1.0);
+            col = col * uPaperTint + uShadowTint * shadowWeight + uMidtoneTint * midWeight;
 
-            // 6. Coarse 35mm C-41 chromatic dye-cloud grain
+            // 6. 35mm C-41 chromatic dye-cloud grain
             col += colorFilmGrain(frameUv, col);
             return clamp(col, 0.0, 1.0);
         }

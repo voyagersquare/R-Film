@@ -15,6 +15,10 @@ data class FilmProfile(
     val fileTag: String,
     val subtitle: String,
     val nominalIso: Int,
+    /** Minimum allowed ISO rating (equals nominalIso for fixed-speed stocks; < nominalIso for XR stocks). */
+    val minIso: Int = nominalIso,
+    /** Maximum allowed ISO rating (strictly caps ISO to authentic film box speed). */
+    val maxIso: Int = nominalIso,
     val isColor: Boolean = false,
     /** Brand accent color (ARGB hex) used for the film canister badge & active markings. */
     val accentColorArgb: Long = 0xFFE5A93C,
@@ -54,29 +58,62 @@ data class FilmProfile(
     val vignetteStrength: Float,
     /**
      * Color film dye response & print/scan balance (ignored when isColor = false except paperTint).
-     * colorMatrix is a 3x3 row-major matrix applied in linear sRGB.
      */
     val colorMatrix: FloatArray = RawColorScience.IDENTITY_3X3,
     val channelGammaR: Float = 1.0f,
     val channelGammaG: Float = 1.0f,
     val channelGammaB: Float = 1.0f,
     val saturation: Float = 1.0f,
-    /** Subtle golden-amber shift on yellows/oranges & teal bias in cyans (characteristic of maskless C-41). */
+    /** Selective preservation of red/orange/skin accents on desaturated bleach-bypass stocks (0..1). */
+    val redOrangePreserve: Float = 0.0f,
+    /** Subtle golden-amber shift on yellows/oranges & teal bias in cyans/skies. */
     val warmYellowShift: Float = 0.0f,
     val cyanSkyBias: Float = 0.0f,
-    /** Additive shadow floor color tint (e.g. Phoenix 200 deep olive-green shadows). */
+    /** Additive shadow floor color tint (e.g. Phoenix olive-green or Metropolis cool green-slate). */
     val shadowTintR: Float = 0.0f,
     val shadowTintG: Float = 0.0f,
     val shadowTintB: Float = 0.0f,
-    /** Multiplicative paper/highlight tint (neutral = 1.0, 1.0, 1.0; Phoenix = warm ivory). */
+    /** Subtle midtone color veil (e.g. LomoChrome Metropolis cool green-grey cinema cast). */
+    val midtoneTintR: Float = 0.0f,
+    val midtoneTintG: Float = 0.0f,
+    val midtoneTintB: Float = 0.0f,
+    /** Multiplicative paper/highlight tint (neutral = 1.0, 1.0, 1.0). */
     val paperTintR: Float = 1.0f,
     val paperTintG: Float = 1.0f,
     val paperTintB: Float = 1.0f
 ) {
+    /** Supported ISO ratings for this film roll (single value for fixed-ISO films, multiple for XR films). */
+    fun allowedIsoOptions(): List<Int> {
+        if (minIso >= maxIso) return listOf(nominalIso)
+        return listOf(50, 100, 200, 400, 800).filter { it in minIso..maxIso }.ifEmpty { listOf(nominalIso) }
+    }
+
     /**
-     * CPU reference implementation of the exact spectral response & H&D characteristic curve
-     * executed in the GLSL fragment shader.
+     * Returns an effective profile rated at [ratedIso] (clamped to minIso..maxIso).
+     * Fixed-ISO stocks (minIso == maxIso) return `this` unchanged.
+     * For XR stocks like LomoChrome Metropolis (ISO 100–400), grain prominence adapts authentically
+     * to the chosen shooting ISO (finer at 100, nominal at 200, grittier at 400).
      */
+    fun ratedAtIso(ratedIso: Int): FilmProfile {
+        if (minIso >= maxIso) return this
+        val clampedIso = ratedIso.coerceIn(minIso, maxIso)
+        val grainScale = when {
+            clampedIso <= 100 -> 0.84f
+            clampedIso >= 400 -> 1.18f
+            else -> 1.0f
+        }
+        val densityScale = when {
+            clampedIso <= 100 -> 1.08f
+            clampedIso >= 400 -> 0.92f
+            else -> 1.0f
+        }
+        return copy(
+            nominalIso = clampedIso,
+            grainStrength = grainStrength * grainScale,
+            grainDensityCells = grainDensityCells * densityScale
+        )
+    }
+
     fun evaluateLinearLuminance(linearR: Float, linearG: Float, linearB: Float): Float {
         return (linearR * spectralRed + linearG * spectralGreen + linearB * spectralBlue)
             .coerceAtLeast(0.0f)
@@ -102,10 +139,6 @@ data class FilmProfile(
             .coerceIn(0.0f, 1.0f)
     }
 
-    /**
-     * Luminance-dependent silver-halide / dye-cloud grain envelope:
-     * peaks across midtones/upper-midtones and tapers cleanly in deep blacks & specular highlights.
-     */
     fun evaluateGrainEnvelope(tone: Float): Float {
         val t = tone.coerceIn(0.0f, 1.0f)
         val shadowRamp = 0.42f + 0.58f * smoothstep(0.01f, 0.28f, t)

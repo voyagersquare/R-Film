@@ -125,6 +125,7 @@ fun CameraScreen(
     onSurfaceTextureReady: (SurfaceTexture) -> Unit,
     onRendererCreated: (PreviewRenderer) -> Unit,
     onSelectFilm: (FilmProfile) -> Unit,
+    onFilmIsoChange: (Int) -> Unit,
     onGlobalZoomChange: (Float) -> Unit,
     onExposureModeChange: (ExposureMode) -> Unit,
     onEvChange: (Float) -> Unit,
@@ -501,6 +502,20 @@ fun CameraScreen(
                     }
                 }
 
+                val isoOptions = uiState.filmProfile.allowedIsoOptions()
+                if (isoOptions.size > 1) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    FilmIsoSelectorRow(
+                        options = isoOptions,
+                        selectedIso = uiState.filmProfile.nominalIso,
+                        accent = filmAccent,
+                        onSelectIso = { chosenIso ->
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onFilmIsoChange(chosenIso)
+                        }
+                    )
+                }
+
                 Spacer(modifier = Modifier.height(8.dp))
 
                 if (uiState.exposureMode == ExposureMode.AUTO) {
@@ -522,6 +537,7 @@ fun CameraScreen(
                     ManualShutterDeck(
                         capabilities = uiState.capabilities,
                         fixedFilmIso = fixedIso,
+                        isVariableIso = isoOptions.size > 1,
                         selectedShutterNs = uiState.manualShutterNs,
                         relativeEv = relativeEv,
                         accent = filmAccent,
@@ -1105,9 +1121,58 @@ private fun EvCompensationDial(
 }
 
 @Composable
+private fun FilmIsoSelectorRow(
+    options: List<Int>,
+    selectedIso: Int,
+    accent: Color,
+    onSelectIso: (Int) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "ASA / ISO (NO DX)",
+            color = RFilmColors.MutedAluminum,
+            fontSize = 10.sp,
+            fontFamily = FontFamily.Monospace,
+            letterSpacing = 0.5.sp
+        )
+        Row(
+            modifier = Modifier
+                .background(RFilmColors.ControlDeck, RoundedCornerShape(4.dp))
+                .border(0.5.dp, RFilmColors.Hairline, RoundedCornerShape(4.dp))
+                .padding(2.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            options.forEach { iso ->
+                val selected = iso == selectedIso
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(if (selected) accent else Color.Transparent)
+                        .clickable { onSelectIso(iso) }
+                        .padding(horizontal = 10.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = "$iso",
+                        color = if (selected) RFilmColors.Obsidian else RFilmColors.SilverCream,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ManualShutterDeck(
     capabilities: CameraCapabilities,
     fixedFilmIso: Int,
+    isVariableIso: Boolean,
     selectedShutterNs: Long,
     relativeEv: Float,
     accent: Color,
@@ -1125,7 +1190,11 @@ private fun ManualShutterDeck(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "FILM ISO $fixedFilmIso (FIKSNO)",
+                text = if (isVariableIso) {
+                    "FILM ISO $fixedFilmIso (XR)"
+                } else {
+                    "FILM ISO $fixedFilmIso (FIKSNO)"
+                },
                 color = RFilmColors.MutedAluminum,
                 fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace

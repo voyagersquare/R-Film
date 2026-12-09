@@ -46,10 +46,13 @@ class MainActivity : ComponentActivity() {
     companion object {
         private const val PREFS_NAME = "rfilm_prefs"
         private const val KEY_ACTIVE_FILM_ID = "active_film_id"
+        private const val KEY_ACTIVE_FILM_ISO = "active_film_iso"
     }
 
     private var hasCameraPermission by mutableStateOf(false)
     private var permissionPermanentlyDenied by mutableStateOf(false)
+
+    private var baseFilmProfile: FilmProfile = KodakTriX400.Profile
 
     private var uiState by mutableStateOf(
         CameraUiState(
@@ -90,9 +93,11 @@ class MainActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val savedFilm = FilmCatalog.byId(prefs.getString(KEY_ACTIVE_FILM_ID, null))
+        baseFilmProfile = FilmCatalog.byId(prefs.getString(KEY_ACTIVE_FILM_ID, null))
+        val savedIso = prefs.getInt(KEY_ACTIVE_FILM_ISO, baseFilmProfile.nominalIso)
+        val initialRatedProfile = baseFilmProfile.ratedAtIso(savedIso)
         uiState = uiState.copy(
-            filmProfile = savedFilm,
+            filmProfile = initialRatedProfile,
             availableFilms = FilmCatalog.all
         )
 
@@ -120,6 +125,7 @@ class MainActivity : ComponentActivity() {
                             previewRenderer = renderer
                         },
                         onSelectFilm = ::handleSelectFilm,
+                        onFilmIsoChange = ::handleFilmIsoChange,
                         onGlobalZoomChange = ::handleGlobalZoomChange,
                         onExposureModeChange = ::handleExposureModeChange,
                         onEvChange = ::handleEvChange,
@@ -257,14 +263,56 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleSelectFilm(profile: FilmProfile) {
-        if (profile.id == uiState.filmProfile.id) return
-        uiState = uiState.copy(filmProfile = profile)
-        cameraController?.setFilmNominalIso(profile.nominalIso)
+        if (profile.id == baseFilmProfile.id) return
+        baseFilmProfile = profile
+        val ratedProfile = profile.ratedAtIso(profile.nominalIso)
+        uiState = uiState.copy(filmProfile = ratedProfile)
+        cameraController?.setFilmNominalIso(ratedProfile.nominalIso)
+        if (uiState.exposureMode == ExposureMode.MANUAL) {
+            val fixedIso = ratedProfile.nominalIso.coerceIn(uiState.capabilities.isoRange)
+            val shutterStops = uiState.capabilities.supportedShutterStopsNs()
+            val idealShutter = (uiState.meteredBaselineProduct / fixedIso.toDouble()).toLong()
+            val snappedShutter = AnalogStops.nearestShutterStop(idealShutter, shutterStops)
+            uiState = uiState.copy(manualShutterNs = snappedShutter)
+            cameraController?.setManualShutter(snappedShutter)
+        }
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_ACTIVE_FILM_ID, profile.id)
+            .putInt(KEY_ACTIVE_FILM_ISO, ratedProfile.nominalIso)
             .apply()
-        showStatusBanner("${profile.displayName} · ISO ${profile.nominalIso}")
+        val isoTag = if (profile.allowedIsoOptions().size > 1) {
+            "XR ISO ${ratedProfile.nominalIso}"
+        } else {
+            "ISO ${ratedProfile.nominalIso}"
+        }
+        showStatusBanner("${profile.displayName} · $isoTag")
+    }
+
+    private fun handleFilmIsoChange(requestedIso: Int) {
+        val allowed = baseFilmProfile.allowedIsoOptions()
+        if (allowed.size <= 1) return
+        val clampedIso = requestedIso.coerceIn(baseFilmProfile.minIso, baseFilmProfile.maxIso)
+        if (clampedIso == uiState.filmProfile.nominalIso) return
+
+        val ratedProfile = baseFilmProfile.ratedAtIso(clampedIso)
+        uiState = uiState.copy(filmProfile = ratedProfile)
+        cameraController?.setFilmNominalIso(clampedIso)
+
+        if (uiState.exposureMode == ExposureMode.MANUAL) {
+            val hardwareIso = clampedIso.coerceIn(uiState.capabilities.isoRange)
+            val shutterStops = uiState.capabilities.supportedShutterStopsNs()
+            val idealShutter = (uiState.meteredBaselineProduct / hardwareIso.toDouble()).toLong()
+            val snappedShutter = AnalogStops.nearestShutterStop(idealShutter, shutterStops)
+            uiState = uiState.copy(manualShutterNs = snappedShutter)
+            cameraController?.setManualShutter(snappedShutter)
+        }
+
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putInt(KEY_ACTIVE_FILM_ISO, clampedIso)
+            .apply()
+        showStatusBanner("${ratedProfile.code} · ASA $clampedIso")
     }
 
     private fun handleGlobalZoomChange(requestedZoom: Float) {

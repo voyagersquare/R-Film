@@ -103,9 +103,11 @@ object GlUtils {
         }
         setUniform3f(program, "uChannelGamma", profile.channelGammaR, profile.channelGammaG, profile.channelGammaB)
         setUniform1f(program, "uSaturation", profile.saturation)
+        setUniform1f(program, "uRedOrangePreserve", profile.redOrangePreserve)
         setUniform1f(program, "uWarmYellowShift", profile.warmYellowShift)
         setUniform1f(program, "uCyanSkyBias", profile.cyanSkyBias)
         setUniform3f(program, "uShadowTint", profile.shadowTintR, profile.shadowTintG, profile.shadowTintB)
+        setUniform3f(program, "uMidtoneTint", profile.midtoneTintR, profile.midtoneTintG, profile.midtoneTintB)
         setUniform3f(program, "uPaperTint", profile.paperTintR, profile.paperTintG, profile.paperTintB)
         setUniform1f(program, "uGrainSeed", grainSeed)
         setUniform2f(program, "uOutputAspect", aspectX, aspectY)
