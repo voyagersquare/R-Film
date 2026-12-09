@@ -107,10 +107,10 @@ data class FilmProfile(
      * peaks across midtones/upper-midtones and tapers cleanly in deep blacks & specular highlights.
      */
     fun evaluateGrainEnvelope(tone: Float): Float {
-        val clamped = tone.coerceIn(0.0f, 1.0f)
-        val bell = (4.0f * clamped * (1.0f - clamped)).coerceAtLeast(0.0f).pow(0.70f)
-        val shadowTaper = smoothstep(0.02f, 0.22f, clamped)
-        return bell * (0.28f + 0.72f * shadowTaper)
+        val t = tone.coerceIn(0.0f, 1.0f)
+        val shadowRamp = 0.42f + 0.58f * smoothstep(0.01f, 0.28f, t)
+        val highlightRamp = 0.35f + 0.65f * (1.0f - smoothstep(0.84f, 0.995f, t))
+        return shadowRamp * highlightRamp
     }
 
     private fun smoothstep(edge0: Float, edge1: Float, x: Float): Float {

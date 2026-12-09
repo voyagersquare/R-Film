@@ -40,12 +40,18 @@ class KodakTriX400Test {
     }
 
     @Test
-    fun grainEnvelopePeaksInMidtonesAndTapersAtExtremes() {
-        val deepBlack = triX.evaluateGrainEnvelope(0.01f)
-        val midtone = triX.evaluateGrainEnvelope(0.48f)
-        val pureWhite = triX.evaluateGrainEnvelope(0.99f)
+    fun grainEnvelopePeaksInMidtonesAndRemainsAliveInShadowsAndSkies() {
+        val deepShadow = triX.evaluateGrainEnvelope(0.06f)
+        val midtone = triX.evaluateGrainEnvelope(0.50f)
+        val brightSky = triX.evaluateGrainEnvelope(0.88f)
+        val pureWhite = triX.evaluateGrainEnvelope(0.995f)
 
-        assertTrue("Grain should peak in midtones ($midtone vs black $deepBlack)", midtone > deepBlack * 4f)
-        assertTrue("Grain should taper in highlights ($midtone vs white $pureWhite)", midtone > pureWhite * 4f)
+        // Midtones peak at 1.0
+        assertEquals(1.0f, midtone, 0.01f)
+        // Real Tri-X retains crisp grain in dark backdrops (L=0.06) and bright overcast skies (L=0.88)
+        assertTrue("Expected visible shadow grain (~0.45..0.65), got $deepShadow", deepShadow in 0.40f..0.68f)
+        assertTrue("Expected crisp sky grain (~0.75..0.98), got $brightSky", brightSky in 0.72f..0.98f)
+        // Blown specular highlights taper cleanly below midtones
+        assertTrue("Expected pure white to taper ($pureWhite < $midtone)", pureWhite < midtone * 0.5f)
     }
 }

@@ -59,28 +59,54 @@ object TriXShaderSources {
             return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
         }
 
-        // Unmodulated zero-mean organic film grain at a given seed offset
+        vec2 rot2d(vec2 p, float ca, float sa) {
+            return vec2(p.x * ca - p.y * sa, p.x * sa + p.y * ca);
+        }
+
+        // Domain-warped 3-octave rotated isotropic silver-halide crystal grain (zero grid/square artifacts)
         float sampleRawGrain(vec2 uv, float seedOffset) {
             vec2 filmCoord = uv * uOutputAspect * uGrainDensityCells;
             vec2 seedShift = vec2((uGrainSeed + seedOffset) * 19.37, (uGrainSeed + seedOffset) * 43.11);
 
-            float f1 = hash12(floor(filmCoord) + seedShift);
-            float f2 = hash12(floor(filmCoord) + seedShift + vec2(127.1, 311.7));
-            float f3 = hash12(floor(filmCoord) + seedShift + vec2(269.5, 183.3));
-            float fineCrystal = (f1 + f2 + f3) / 1.5 - 1.0;
+            // Subtle organic domain warp breaks any axis-aligned digital lattice completely
+            vec2 warp = vec2(
+                valueNoise(filmCoord * 0.65 + seedShift * 0.41 + vec2(13.1, 7.7)) - 0.5,
+                valueNoise(filmCoord * 0.65 + seedShift * 0.59 + vec2(59.3, 29.1)) - 0.5
+            ) * 0.75;
 
-            float clumpA = valueNoise(filmCoord * 0.44 + seedShift * 0.37) * 2.0 - 1.0;
-            float clumpB = valueNoise(filmCoord * 0.23 + seedShift * 0.71 + vec2(41.3, 19.7)) * 2.0 - 1.0;
-            float clumped = clumpA * 0.65 + clumpB * 0.35;
+            // 3 irrational-angle rotated crystal octaves (12 deg, 37 deg, 113 deg)
+            vec2 p1 = rot2d(filmCoord + warp, 0.978, 0.208);
+            vec2 p2 = rot2d(filmCoord * 0.56 + vec2(-warp.y, warp.x) * 0.6, 0.796, 0.605);
+            vec2 p3 = rot2d(filmCoord * 1.65, -0.391, 0.920);
 
-            return mix(fineCrystal, clumped, uGrainClumpMix);
+            // Fine silver-halide crystals (Irwin-Hall crystal pair for natural bell distribution)
+            float fineCrystal = (
+                valueNoise(p1 + seedShift) +
+                valueNoise(p1 + seedShift + vec2(31.7, 17.3))
+            ) - 1.0;
+
+            // Medium cubic silver clumps (organic Tri-X 400 clumping)
+            float clump = valueNoise(p2 + seedShift * 0.73 + vec2(113.1, 71.9)) * 2.0 - 1.0;
+
+            // Ultra-fine micro-silver dust (keeps 100% zoom looking like a 4000 DPI film scan)
+            float microDust = valueNoise(p3 + seedShift * 1.17 + vec2(211.7, 149.3)) * 2.0 - 1.0;
+
+            float fineWeight = clamp(0.86 - uGrainClumpMix, 0.35, 0.70);
+            float clumpWeight = clamp(uGrainClumpMix, 0.16, 0.50);
+            float dustWeight = 1.0 - fineWeight - clumpWeight;
+
+            float raw = fineCrystal * fineWeight + clump * clumpWeight + microDust * dustWeight;
+            // Subtle crystal edge sharpening gives authentic cubic silver-halide bite
+            return sign(raw) * pow(abs(raw), 0.88);
         }
 
+        // Real negative-film grain envelope: alive in dark shadows (~50%), crisp peak across midtones
+        // & bright sky/fog (0.28..0.86), tapering gracefully only in blown specular whites
         float grainEnvelope(float tone) {
             float t = clamp(tone, 0.0, 1.0);
-            float bell = pow(max(4.0 * t * (1.0 - t), 0.0), 0.70);
-            float shadowTaper = smoothstep(0.02, 0.22, t);
-            return bell * (0.28 + 0.72 * shadowTaper);
+            float shadowRamp = 0.42 + 0.58 * smoothstep(0.01, 0.28, t);
+            float highlightRamp = 0.35 + 0.65 * (1.0 - smoothstep(0.84, 0.995, t));
+            return shadowRamp * highlightRamp;
         }
 
         float triXGrain(vec2 uv, float tone) {

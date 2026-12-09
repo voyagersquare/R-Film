@@ -8,6 +8,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -16,13 +18,15 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -36,6 +40,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -136,13 +141,15 @@ fun CameraScreen(
     var focusTapPoint by remember { mutableStateOf<Offset?>(null) }
     var viewfinderSize by remember { mutableStateOf(IntSize.Zero) }
     var showZoomHud by remember { mutableStateOf(false) }
-    var showFilmPicker by remember { mutableStateOf(false) }
+    var showFilmDrawer by remember { mutableStateOf(false) }
 
     val latestZoom by rememberUpdatedState(uiState.currentGlobalZoom)
     val latestMinZoom by rememberUpdatedState(uiState.minGlobalZoom)
     val latestMaxZoom by rememberUpdatedState(uiState.maxGlobalZoom)
     val latestOnZoomChange by rememberUpdatedState(onGlobalZoomChange)
     val latestOnTapFocus by rememberUpdatedState(onTapFocus)
+
+    val filmAccent = Color(uiState.filmProfile.accentColorArgb)
 
     LaunchedEffect(focusTapPoint) {
         if (focusTapPoint != null) {
@@ -158,414 +165,671 @@ fun CameraScreen(
         }
     }
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(RFilmColors.Obsidian)
-            .statusBarsPadding()
-            .navigationBarsPadding(),
-        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // 1. TOP ENGRAVED FILM & TELEMETRY BAR (tap film canister badge to switch film roll)
-        TopCameraStrip(
-            uiState = uiState,
-            pickerExpanded = showFilmPicker,
-            onToggleFilmPicker = {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                showFilmPicker = !showFilmPicker
-            },
-            onToggleAspect = {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onToggleAspect()
-            },
-            onToggleGrid = {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onToggleGrid()
-            }
-        )
-
-        // Analog Film Roll Drawer
-        AnimatedVisibility(visible = showFilmPicker && uiState.availableFilms.size > 1) {
-            FilmRollSelectorStrip(
-                films = uiState.availableFilms,
-                activeFilm = uiState.filmProfile,
-                onSelectFilm = { chosen ->
+        // MAIN CAMERA LAYOUT (strictly bounded sections so GLSurfaceView NEVER overlaps bars)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding(),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            // 1. TOP ENGRAVED FILM & TELEMETRY BAR (fixed clear height, never overlapped)
+            TopCameraStrip(
+                uiState = uiState,
+                onOpenFilmDrawer = {
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onSelectFilm(chosen)
-                    showFilmPicker = false
+                    showFilmDrawer = true
+                },
+                onToggleAspect = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onToggleAspect()
+                },
+                onToggleGrid = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onToggleGrid()
                 }
             )
-        }
 
-        // 2. LIVE OPTICAL VIEWFINDER (ANALOG CENTER-WEIGHTED METER CIRCLE + PINCH ZOOM + TAP AF)
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Box(
+            // 2. STRICTLY BOUNDED VIEWFINDER AREA (BoxWithConstraints fits exact 3:2 or 4:3 inside available height)
+            BoxWithConstraints(
                 modifier = Modifier
+                    .weight(1f)
                     .fillMaxWidth()
-                    .aspectRatio(uiState.aspect.ratioPortrait)
-                    .clip(RoundedCornerShape(4.dp))
-                    .border(1.dp, RFilmColors.Hairline, RoundedCornerShape(4.dp))
-                    .onSizeChanged { viewfinderSize = it }
-                    .pointerInput(Unit) {
-                        awaitEachGesture {
-                            val firstDown = awaitFirstDown(requireUnconsumed = false)
-                            val downPos = firstDown.position
-                            var wasMultiTouch = false
-                            var movedTooMuch = false
-                            var runningZoom = latestZoom
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                val targetRatio = uiState.aspect.ratioPortrait
+                val fittedWidth = if (maxWidth / targetRatio <= maxHeight) {
+                    maxWidth
+                } else {
+                    maxHeight * targetRatio
+                }
+                val fittedHeight = fittedWidth / targetRatio
 
-                            do {
-                                val event = awaitPointerEvent()
-                                val pressedCount = event.changes.count { it.pressed }
-                                if (pressedCount >= 2) {
-                                    wasMultiTouch = true
-                                    val zoomDelta = event.calculateZoom()
-                                    if (abs(zoomDelta - 1f) > 0.005f) {
-                                        runningZoom = (runningZoom * zoomDelta)
-                                            .coerceIn(latestMinZoom, latestMaxZoom)
-                                        showZoomHud = true
-                                        latestOnZoomChange(runningZoom)
-                                        event.changes.forEach { it.consume() }
+                Box(
+                    modifier = Modifier
+                        .size(width = fittedWidth, height = fittedHeight)
+                        .clip(RoundedCornerShape(4.dp))
+                        .border(1.dp, RFilmColors.Hairline, RoundedCornerShape(4.dp))
+                        .onSizeChanged { viewfinderSize = it }
+                        .pointerInput(Unit) {
+                            // Unified conflict-free gesture handler:
+                            // - 2-finger pinch -> smooth Leica zoom
+                            // - 1-finger right-to-left swipe -> open Film Roll Drawer
+                            // - 1-finger tap -> AF-only focus
+                            awaitEachGesture {
+                                val firstDown = awaitFirstDown(requireUnconsumed = false)
+                                val downPos = firstDown.position
+                                var lastPos = downPos
+                                var wasMultiTouch = false
+                                var movedTooMuch = false
+                                var triggeredDrawerSwipe = false
+                                var runningZoom = latestZoom
+
+                                do {
+                                    val event = awaitPointerEvent()
+                                    val pressedCount = event.changes.count { it.pressed }
+                                    if (pressedCount >= 2) {
+                                        wasMultiTouch = true
+                                        val zoomDelta = event.calculateZoom()
+                                        if (abs(zoomDelta - 1f) > 0.005f) {
+                                            runningZoom = (runningZoom * zoomDelta)
+                                                .coerceIn(latestMinZoom, latestMaxZoom)
+                                            showZoomHud = true
+                                            latestOnZoomChange(runningZoom)
+                                            event.changes.forEach { it.consume() }
+                                        }
+                                    } else if (!wasMultiTouch && pressedCount == 1) {
+                                        lastPos = event.changes.first().position
+                                        val dx = lastPos.x - downPos.x
+                                        val dy = lastPos.y - downPos.y
+                                        if (abs(dx) > 22f || abs(dy) > 22f) {
+                                            movedTooMuch = true
+                                        }
+                                        // Right-to-left horizontal swipe opens Film Roll Drawer
+                                        if (!triggeredDrawerSwipe && dx < -64f && abs(dx) > abs(dy) * 1.35f) {
+                                            triggeredDrawerSwipe = true
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            showFilmDrawer = true
+                                            event.changes.forEach { it.consume() }
+                                        }
                                     }
-                                } else if (!wasMultiTouch && pressedCount == 1) {
-                                    val curr = event.changes.first().position
-                                    if ((curr - downPos).getDistance() > 24f) {
-                                        movedTooMuch = true
-                                    }
+                                } while (event.changes.any { it.pressed })
+
+                                if (!wasMultiTouch && !movedTooMuch && !triggeredDrawerSwipe &&
+                                    viewfinderSize.width > 0 && viewfinderSize.height > 0
+                                ) {
+                                    focusTapPoint = downPos
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    latestOnTapFocus(
+                                        downPos.x / viewfinderSize.width.toFloat(),
+                                        downPos.y / viewfinderSize.height.toFloat()
+                                    )
                                 }
-                            } while (event.changes.any { it.pressed })
-
-                            if (!wasMultiTouch && !movedTooMuch &&
-                                viewfinderSize.width > 0 && viewfinderSize.height > 0
-                            ) {
-                                focusTapPoint = downPos
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                latestOnTapFocus(
-                                    downPos.x / viewfinderSize.width.toFloat(),
-                                    downPos.y / viewfinderSize.height.toFloat()
-                                )
                             }
                         }
+                ) {
+                    LiveGlViewfinder(
+                        filmProfile = uiState.filmProfile,
+                        onSurfaceTextureReady = onSurfaceTextureReady,
+                        onRendererCreated = onRendererCreated,
+                        modifier = Modifier.fillMaxSize()
+                    )
+
+                    // Subtle Nikon FM2 / Leica M6 Center-Weighted metering circle
+                    CenterWeightedMeterCircle(modifier = Modifier.fillMaxSize())
+
+                    if (uiState.showGrid) {
+                        RuleOfThirdsGrid(modifier = Modifier.fillMaxSize())
                     }
-            ) {
-                LiveGlViewfinder(
-                    filmProfile = uiState.filmProfile,
-                    onSurfaceTextureReady = onSurfaceTextureReady,
-                    onRendererCreated = onRendererCreated,
-                    modifier = Modifier.fillMaxSize()
-                )
 
-                // Subtle classic Nikon FM2 / Leica M6 Center-Weighted metering circle
-                CenterWeightedMeterCircle(modifier = Modifier.fillMaxSize())
+                    // Focus reticle on tap (AF only)
+                    focusTapPoint?.let { pt ->
+                        val halfPx = with(LocalDensity.current) { 22.dp.toPx() }
+                        Box(
+                            modifier = Modifier
+                                .offset {
+                                    IntOffset(
+                                        (pt.x - halfPx).roundToInt(),
+                                        (pt.y - halfPx).roundToInt()
+                                    )
+                                }
+                                .size(44.dp)
+                                .border(1.5.dp, filmAccent)
+                        )
+                    }
 
-                if (uiState.showGrid) {
-                    RuleOfThirdsGrid(modifier = Modifier.fillMaxSize())
-                }
+                    // Floating Leica zoom HUD while pinching or switching lens
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = showZoomHud && uiState.statusBanner == null,
+                        enter = fadeIn(tween(120)),
+                        exit = fadeOut(tween(260)),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 10.dp)
+                    ) {
+                        val zoomLabel = String.format(Locale.US, "%.1fx", uiState.currentGlobalZoom)
+                        Text(
+                            text = "${uiState.currentEquivalent35mm}mm  ·  $zoomLabel",
+                            color = filmAccent,
+                            fontSize = 12.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .background(Color.Black.copy(alpha = 0.72f), RoundedCornerShape(4.dp))
+                                .border(0.5.dp, filmAccent.copy(alpha = 0.55f), RoundedCornerShape(4.dp))
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
 
-                // Focus reticle on tap (AF only)
-                focusTapPoint?.let { pt ->
-                    val halfPx = with(LocalDensity.current) { 24.dp.toPx() }
+                    // Status toast inside top of viewfinder
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = uiState.statusBanner != null,
+                        enter = fadeIn(tween(150)),
+                        exit = fadeOut(tween(300)),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 10.dp)
+                    ) {
+                        Text(
+                            text = uiState.statusBanner.orEmpty(),
+                            color = RFilmColors.SilverCream,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier
+                                .background(Color.Black.copy(alpha = 0.76f), RoundedCornerShape(4.dp))
+                                .border(0.5.dp, RFilmColors.Hairline, RoundedCornerShape(4.dp))
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+
+                    // Subtle right-edge swipe tab hint for Film Roll Drawer
                     Box(
                         modifier = Modifier
-                            .offset {
-                                IntOffset(
-                                    (pt.x - halfPx).roundToInt(),
-                                    (pt.y - halfPx).roundToInt()
-                                )
+                            .align(Alignment.CenterEnd)
+                            .clip(RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp))
+                            .background(Color.Black.copy(alpha = 0.48f))
+                            .border(
+                                0.5.dp,
+                                filmAccent.copy(alpha = 0.5f),
+                                RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp)
+                            )
+                            .clickable {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                showFilmDrawer = true
                             }
-                            .size(48.dp)
-                            .border(1.5.dp, Color(uiState.filmProfile.accentColorArgb))
-                    )
-                }
+                            .padding(horizontal = 5.dp, vertical = 14.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(width = 3.dp, height = 24.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(filmAccent.copy(alpha = 0.85f))
+                        )
+                    }
 
-                // Floating Leica zoom readout while pinching or switching lens
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = showZoomHud && uiState.statusBanner == null,
-                    enter = fadeIn(tween(120)),
-                    exit = fadeOut(tween(260)),
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(top = 10.dp)
-                ) {
-                    val zoomLabel = String.format(Locale.US, "%.1fx", uiState.currentGlobalZoom)
+                    // Classic 35mm LED frame counter in lower-right corner
                     Text(
-                        text = "${uiState.currentEquivalent35mm}mm  ·  $zoomLabel",
-                        color = RFilmColors.KodakAmber,
-                        fontSize = 12.sp,
+                        text = String.format(Locale.US, "%02d", uiState.frameCount),
+                        color = filmAccent.copy(alpha = 0.9f),
+                        fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier
-                            .background(Color.Black.copy(alpha = 0.72f), RoundedCornerShape(4.dp))
-                            .border(0.5.dp, RFilmColors.KodakAmber.copy(alpha = 0.55f), RoundedCornerShape(4.dp))
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                            .align(Alignment.BottomEnd)
+                            .padding(8.dp)
+                            .background(Color.Black.copy(alpha = 0.58f), RoundedCornerShape(2.dp))
+                            .padding(horizontal = 5.dp, vertical = 2.dp)
                     )
-                }
 
-                // Status toast inside top of viewfinder
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = uiState.statusBanner != null,
-                    enter = fadeIn(tween(150)),
-                    exit = fadeOut(tween(300)),
+                    // Mechanical SLR shutter blackout blink
+                    val blackoutAlpha by animateFloatAsState(
+                        targetValue = if (uiState.shutterFlashActive) 0.96f else 0f,
+                        animationSpec = tween(durationMillis = 90),
+                        label = "shutterBlackout"
+                    )
+                    if (blackoutAlpha > 0.01f) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .alpha(blackoutAlpha)
+                                .background(Color.Black)
+                        )
+                    }
+                }
+            }
+
+            // 3. DEDICATED LEICA FOCAL-LENGTH BAR (outside GLSurfaceView -> always 100% visible & tappable)
+            if (uiState.focalPresets.size > 1) {
+                Box(
                     modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(top = 10.dp)
+                        .fillMaxWidth()
+                        .padding(vertical = 6.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = uiState.statusBanner.orEmpty(),
-                        color = RFilmColors.SilverCream,
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
-                        modifier = Modifier
-                            .background(Color.Black.copy(alpha = 0.72f), RoundedCornerShape(4.dp))
-                            .border(0.5.dp, RFilmColors.Hairline, RoundedCornerShape(4.dp))
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                    )
-                }
-
-                // Leica Master-Lens focal length selector floating at bottom-center of viewfinder
-                if (uiState.focalPresets.size > 1) {
                     FocalLengthSelectorBar(
                         presets = uiState.focalPresets,
                         currentEquivalent35mm = uiState.currentEquivalent35mm,
-                        accentColor = Color(uiState.filmProfile.accentColorArgb),
+                        accentColor = filmAccent,
                         onSelectPreset = { preset ->
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             showZoomHud = true
                             onGlobalZoomChange(preset.globalZoom)
-                        },
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = 10.dp)
-                    )
-                }
-
-                // Classic 35mm LED frame counter in lower-right corner
-                Text(
-                    text = String.format(Locale.US, "%02d", uiState.frameCount),
-                    color = Color(uiState.filmProfile.accentColorArgb).copy(alpha = 0.85f),
-                    fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(8.dp)
-                        .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(2.dp))
-                        .padding(horizontal = 5.dp, vertical = 2.dp)
-                )
-
-                // Mechanical SLR shutter blackout blink
-                val blackoutAlpha by animateFloatAsState(
-                    targetValue = if (uiState.shutterFlashActive) 0.96f else 0f,
-                    animationSpec = tween(durationMillis = 90),
-                    label = "shutterBlackout"
-                )
-                if (blackoutAlpha > 0.01f) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .alpha(blackoutAlpha)
-                            .background(Color.Black)
-                    )
-                }
-            }
-        }
-
-        // 3. ANALOG EXPOSURE CONTROL DECK (FIXED FILM ISO + CENTER-WEIGHTED METER)
-        val filmAccent = Color(uiState.filmProfile.accentColorArgb)
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(RFilmColors.BodyMatte)
-                .border(0.5.dp, RFilmColors.Hairline)
-                .padding(top = 10.dp, bottom = 14.dp, start = 16.dp, end = 16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    modifier = Modifier
-                        .background(RFilmColors.ControlDeck, RoundedCornerShape(4.dp))
-                        .border(0.5.dp, RFilmColors.Hairline, RoundedCornerShape(4.dp))
-                        .padding(2.dp)
-                ) {
-                    ModePill(
-                        label = "AUTO",
-                        selected = uiState.exposureMode == ExposureMode.AUTO,
-                        accent = filmAccent,
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onExposureModeChange(ExposureMode.AUTO)
                         }
                     )
-                    if (uiState.capabilities.supportsManualExposure) {
+                }
+            } else {
+                Spacer(modifier = Modifier.height(6.dp))
+            }
+
+            // 4. ANALOG EXPOSURE CONTROL DECK (FIXED FILM ISO + CENTER-WEIGHTED METER)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(RFilmColors.BodyMatte)
+                    .border(0.5.dp, RFilmColors.Hairline)
+                    .padding(top = 10.dp, bottom = 12.dp, start = 16.dp, end = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .background(RFilmColors.ControlDeck, RoundedCornerShape(4.dp))
+                            .border(0.5.dp, RFilmColors.Hairline, RoundedCornerShape(4.dp))
+                            .padding(2.dp)
+                    ) {
                         ModePill(
-                            label = "M",
-                            selected = uiState.exposureMode == ExposureMode.MANUAL,
+                            label = "AUTO",
+                            selected = uiState.exposureMode == ExposureMode.AUTO,
                             accent = filmAccent,
                             onClick = {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onExposureModeChange(ExposureMode.MANUAL)
+                                onExposureModeChange(ExposureMode.AUTO)
                             }
+                        )
+                        if (uiState.capabilities.supportsManualExposure) {
+                            ModePill(
+                                label = "M",
+                                selected = uiState.exposureMode == ExposureMode.MANUAL,
+                                accent = filmAccent,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onExposureModeChange(ExposureMode.MANUAL)
+                                }
+                            )
+                        }
+                    }
+
+                    val shownIso = if (uiState.exposureMode == ExposureMode.MANUAL) {
+                        uiState.filmProfile.nominalIso.coerceIn(uiState.capabilities.isoRange)
+                    } else {
+                        uiState.liveTelemetry.iso
+                    }
+                    val shownShutter = if (uiState.exposureMode == ExposureMode.MANUAL) {
+                        uiState.manualShutterNs
+                    } else {
+                        uiState.liveTelemetry.shutterNs
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (uiState.aeLocked && uiState.exposureMode == ExposureMode.AUTO) {
+                            Text(
+                                text = "AE-L  ",
+                                color = filmAccent,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Text(
+                            text = "ISO $shownIso  ·  ${AnalogStops.formatShutter(shownShutter)}",
+                            color = RFilmColors.SilverCream,
+                            fontSize = 12.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Medium
                         )
                     }
                 }
 
-                val shownIso = if (uiState.exposureMode == ExposureMode.MANUAL) {
-                    uiState.filmProfile.nominalIso.coerceIn(uiState.capabilities.isoRange)
+                Spacer(modifier = Modifier.height(8.dp))
+
+                if (uiState.exposureMode == ExposureMode.AUTO) {
+                    EvCompensationDial(
+                        currentEv = uiState.evCompensation,
+                        accent = filmAccent,
+                        onEvChange = { ev ->
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onEvChange(ev)
+                        }
+                    )
                 } else {
-                    uiState.liveTelemetry.iso
-                }
-                val shownShutter = if (uiState.exposureMode == ExposureMode.MANUAL) {
-                    uiState.manualShutterNs
-                } else {
-                    uiState.liveTelemetry.shutterNs
+                    val fixedIso = uiState.filmProfile.nominalIso.coerceIn(uiState.capabilities.isoRange)
+                    val relativeEv = AnalogStops.computeRelativeEv(
+                        manualIso = fixedIso,
+                        manualShutterNs = uiState.manualShutterNs,
+                        meteredExposureProduct = uiState.meteredBaselineProduct
+                    )
+                    ManualShutterDeck(
+                        capabilities = uiState.capabilities,
+                        fixedFilmIso = fixedIso,
+                        selectedShutterNs = uiState.manualShutterNs,
+                        relativeEv = relativeEv,
+                        accent = filmAccent,
+                        onShutterChange = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onManualShutterChange(it)
+                        }
+                    )
                 }
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (uiState.aeLocked && uiState.exposureMode == ExposureMode.AUTO) {
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // 5. MECHANICAL SHUTTER RELEASE BAR
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(46.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(RFilmColors.ControlDeck)
+                            .border(1.dp, RFilmColors.Hairline, RoundedCornerShape(4.dp))
+                            .clickable(enabled = uiState.lastThumbnail != null, onClick = onOpenGallery),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (uiState.lastThumbnail != null) {
+                            Image(
+                                bitmap = uiState.lastThumbnail.asImageBitmap(),
+                                contentDescription = "Posljednja fotografija",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Text(
+                                text = "35mm",
+                                color = RFilmColors.MutedAluminum,
+                                fontSize = 9.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                    }
+
+                    MechanicalShutterButton(
+                        isCapturing = uiState.isCapturing,
+                        accent = filmAccent,
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onShutterClick()
+                        }
+                    )
+
+                    Box(
+                        modifier = Modifier
+                            .size(width = 56.dp, height = 38.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(
+                                if (uiState.aeLocked && uiState.exposureMode == ExposureMode.AUTO) {
+                                    filmAccent.copy(alpha = 0.22f)
+                                } else {
+                                    RFilmColors.ControlDeck
+                                }
+                            )
+                            .border(
+                                1.dp,
+                                if (uiState.aeLocked && uiState.exposureMode == ExposureMode.AUTO) {
+                                    filmAccent
+                                } else {
+                                    RFilmColors.Hairline
+                                },
+                                RoundedCornerShape(4.dp)
+                            )
+                            .clickable {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                if (uiState.exposureMode == ExposureMode.AUTO) {
+                                    onToggleAeLock()
+                                } else {
+                                    onRemeterManual()
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
                         Text(
-                            text = "AE-L  ",
-                            color = filmAccent,
-                            fontSize = 11.sp,
+                            text = if (uiState.exposureMode == ExposureMode.AUTO) "AE-L" else "METER",
+                            color = if (uiState.aeLocked && uiState.exposureMode == ExposureMode.AUTO) {
+                                filmAccent
+                            } else {
+                                RFilmColors.SilverCream
+                            },
+                            fontSize = 10.sp,
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold
                         )
                     }
-                    Text(
-                        text = "ISO $shownIso  ·  ${AnalogStops.formatShutter(shownShutter)}",
-                        color = RFilmColors.SilverCream,
-                        fontSize = 12.sp,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Medium
-                    )
                 }
             }
+        }
 
-            Spacer(modifier = Modifier.height(10.dp))
-
-            if (uiState.exposureMode == ExposureMode.AUTO) {
-                EvCompensationDial(
-                    currentEv = uiState.evCompensation,
-                    accent = filmAccent,
-                    onEvChange = { ev ->
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onEvChange(ev)
-                    }
-                )
-            } else {
-                val fixedIso = uiState.filmProfile.nominalIso.coerceIn(uiState.capabilities.isoRange)
-                val relativeEv = AnalogStops.computeRelativeEv(
-                    manualIso = fixedIso,
-                    manualShutterNs = uiState.manualShutterNs,
-                    meteredExposureProduct = uiState.meteredBaselineProduct
-                )
-                ManualShutterDeck(
-                    capabilities = uiState.capabilities,
-                    fixedFilmIso = fixedIso,
-                    selectedShutterNs = uiState.manualShutterNs,
-                    relativeEv = relativeEv,
-                    accent = filmAccent,
-                    onShutterChange = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onManualShutterChange(it)
-                    }
-                )
+        // 6. RIGHT-TO-LEFT SWIPE FILM ROLL DRAWER OVERLAY
+        RightFilmDrawerOverlay(
+            visible = showFilmDrawer,
+            films = uiState.availableFilms,
+            activeFilm = uiState.filmProfile,
+            onDismiss = { showFilmDrawer = false },
+            onSelectFilm = { chosen ->
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onSelectFilm(chosen)
+                showFilmDrawer = false
             }
+        )
+    }
+}
 
-            Spacer(modifier = Modifier.height(14.dp))
+@Composable
+private fun RightFilmDrawerOverlay(
+    visible: Boolean,
+    films: List<FilmProfile>,
+    activeFilm: FilmProfile,
+    onDismiss: () -> Unit,
+    onSelectFilm: (FilmProfile) -> Unit
+) {
+    // Dimmed backdrop scrim (tap outside to close)
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(180)),
+        exit = fadeOut(tween(180))
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.62f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss
+                )
+        )
+    }
 
-            // 4. MECHANICAL SHUTTER RELEASE BAR
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(RFilmColors.ControlDeck)
-                        .border(1.dp, RFilmColors.Hairline, RoundedCornerShape(4.dp))
-                        .clickable(enabled = uiState.lastThumbnail != null, onClick = onOpenGallery),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (uiState.lastThumbnail != null) {
-                        Image(
-                            bitmap = uiState.lastThumbnail.asImageBitmap(),
-                            contentDescription = "Posljednja fotografija",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
+    // Slide-in drawer panel from the right edge (swipe right or tap close to dismiss)
+    Box(modifier = Modifier.fillMaxSize()) {
+        AnimatedVisibility(
+            visible = visible,
+            enter = slideInHorizontally(
+                animationSpec = tween(220),
+                initialOffsetX = { fullWidth -> fullWidth }
+            ),
+            exit = slideOutHorizontally(
+                animationSpec = tween(180),
+                targetOffsetX = { fullWidth -> fullWidth }
+            ),
+            modifier = Modifier.align(Alignment.CenterEnd)
+        ) {
+            var accumulatedDrag by remember { mutableStateOf(0f) }
+            Column(
+                modifier = Modifier
+                    .width(268.dp)
+                    .fillMaxHeight()
+                    .background(RFilmColors.BodyMatte)
+                    .border(0.75.dp, RFilmColors.Hairline)
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .pointerInput(Unit) {
+                        detectHorizontalDragGestures(
+                            onDragStart = { accumulatedDrag = 0f },
+                            onHorizontalDrag = { _, dragAmount ->
+                                accumulatedDrag += dragAmount
+                                if (accumulatedDrag > 64f) {
+                                    onDismiss()
+                                }
+                            }
                         )
-                    } else {
+                    }
+                    .padding(horizontal = 16.dp, vertical = 16.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
                         Text(
-                            text = "35mm",
+                            text = "FILMOVI",
+                            color = RFilmColors.SilverCream,
+                            fontSize = 14.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 1.2.sp
+                        )
+                        Text(
+                            text = "35mm ANALOG ROLLS",
                             color = RFilmColors.MutedAluminum,
                             fontSize = 9.sp,
                             fontFamily = FontFamily.Monospace
                         )
                     }
-                }
-
-                MechanicalShutterButton(
-                    isCapturing = uiState.isCapturing,
-                    accent = filmAccent,
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onShutterClick()
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(RFilmColors.ControlDeck)
+                            .border(0.5.dp, RFilmColors.Hairline, RoundedCornerShape(4.dp))
+                            .clickable(onClick = onDismiss),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "✕",
+                            color = RFilmColors.SilverCream,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
-                )
-
-                Box(
-                    modifier = Modifier
-                        .size(width = 56.dp, height = 40.dp)
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(
-                            if (uiState.aeLocked && uiState.exposureMode == ExposureMode.AUTO) {
-                                filmAccent.copy(alpha = 0.22f)
-                            } else {
-                                RFilmColors.ControlDeck
-                            }
-                        )
-                        .border(
-                            1.dp,
-                            if (uiState.aeLocked && uiState.exposureMode == ExposureMode.AUTO) {
-                                filmAccent
-                            } else {
-                                RFilmColors.Hairline
-                            },
-                            RoundedCornerShape(4.dp)
-                        )
-                        .clickable {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            if (uiState.exposureMode == ExposureMode.AUTO) {
-                                onToggleAeLock()
-                            } else {
-                                onRemeterManual()
-                            }
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = if (uiState.exposureMode == ExposureMode.AUTO) "AE-L" else "METER",
-                        color = if (uiState.aeLocked && uiState.exposureMode == ExposureMode.AUTO) {
-                            filmAccent
-                        } else {
-                            RFilmColors.SilverCream
-                        },
-                        fontSize = 10.sp,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold
-                    )
                 }
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    films.forEach { film ->
+                        val selected = film.id == activeFilm.id
+                        val accent = Color(film.accentColorArgb)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(
+                                    if (selected) accent.copy(alpha = 0.14f) else RFilmColors.ControlDeck
+                                )
+                                .border(
+                                    width = if (selected) 1.25.dp else 0.75.dp,
+                                    color = if (selected) accent else RFilmColors.Hairline,
+                                    shape = RoundedCornerShape(6.dp)
+                                )
+                                .clickable { onSelectFilm(film) }
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            // Film canister color bar
+                            Box(
+                                modifier = Modifier
+                                    .size(width = 5.dp, height = 44.dp)
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .background(accent)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .background(accent, RoundedCornerShape(2.dp))
+                                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                                    ) {
+                                        Text(
+                                            text = film.code,
+                                            color = RFilmColors.Obsidian,
+                                            fontSize = 10.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                    }
+                                    if (selected) {
+                                        Text(
+                                            text = "AKTIVAN",
+                                            color = accent,
+                                            fontSize = 9.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = film.displayName,
+                                    color = RFilmColors.SilverCream,
+                                    fontSize = 12.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = film.subtitle,
+                                    color = RFilmColors.MutedAluminum,
+                                    fontSize = 10.sp,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "Povuci udesno za zatvaranje →",
+                    color = RFilmColors.MutedAluminum.copy(alpha = 0.75f),
+                    fontSize = 9.sp,
+                    fontFamily = FontFamily.Monospace,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
         }
     }
@@ -576,14 +840,12 @@ private fun CenterWeightedMeterCircle(modifier: Modifier = Modifier) {
     Canvas(modifier = modifier) {
         val center = Offset(size.width * 0.5f, size.height * 0.5f)
         val radius = minOf(size.width, size.height) * 0.19f
-        // Faint Nikon FM2 / Leica M6 12mm center-weighted metering circle
         drawCircle(
             color = Color.White.copy(alpha = 0.22f),
             radius = radius,
             center = center,
             style = Stroke(width = 1.2f)
         )
-        // Subtle tiny center dot
         drawCircle(
             color = Color.White.copy(alpha = 0.28f),
             radius = 2.0f,
@@ -602,10 +864,10 @@ private fun FocalLengthSelectorBar(
 ) {
     Row(
         modifier = modifier
-            .background(Color.Black.copy(alpha = 0.64f), RoundedCornerShape(18.dp))
+            .background(RFilmColors.ControlDeck, RoundedCornerShape(18.dp))
             .border(0.75.dp, RFilmColors.Hairline, RoundedCornerShape(18.dp))
             .padding(horizontal = 6.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         val nearestPreset = presets.minByOrNull { abs(it.equivalent35mm - currentEquivalent35mm) }
@@ -620,7 +882,7 @@ private fun FocalLengthSelectorBar(
                     .clip(RoundedCornerShape(14.dp))
                     .background(if (selected) accentColor else Color.Transparent)
                     .clickable { onSelectPreset(preset) }
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -630,7 +892,7 @@ private fun FocalLengthSelectorBar(
                         preset.isNativeOptical -> RFilmColors.SilverCream
                         else -> RFilmColors.MutedAluminum
                     },
-                    fontSize = 10.sp,
+                    fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = if (selected || preset.isNativeOptical) FontWeight.Bold else FontWeight.Normal
                 )
@@ -642,8 +904,7 @@ private fun FocalLengthSelectorBar(
 @Composable
 private fun TopCameraStrip(
     uiState: CameraUiState,
-    pickerExpanded: Boolean,
-    onToggleFilmPicker: () -> Unit,
+    onOpenFilmDrawer: () -> Unit,
     onToggleAspect: () -> Unit,
     onToggleGrid: () -> Unit
 ) {
@@ -651,17 +912,19 @@ private fun TopCameraStrip(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .height(46.dp)
+            .padding(horizontal = 14.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            // Active film canister badge (tap or swipe left to open Film Drawer)
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(3.dp))
                     .background(filmAccent)
-                    .clickable(onClick = onToggleFilmPicker)
-                    .padding(horizontal = 7.dp, vertical = 3.dp),
+                    .clickable(onClick = onOpenFilmDrawer)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
@@ -671,19 +934,12 @@ private fun TopCameraStrip(
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.ExtraBold
                 )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(
-                    text = if (pickerExpanded) "▴" else "▾",
-                    color = RFilmColors.Obsidian,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold
-                )
             }
             Spacer(modifier = Modifier.width(8.dp))
             Text(
                 text = "${uiState.currentEquivalent35mm}mm · CW",
                 color = RFilmColors.SilverCream,
-                fontSize = 10.sp,
+                fontSize = 11.sp,
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.SemiBold
             )
@@ -702,7 +958,7 @@ private fun TopCameraStrip(
             }
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             SmallToggleChip(
                 text = uiState.aspect.label,
                 active = uiState.aspect == FrameAspect.CLASSIC_35MM,
@@ -713,64 +969,6 @@ private fun TopCameraStrip(
                 active = uiState.showGrid,
                 onClick = onToggleGrid
             )
-        }
-    }
-}
-
-@Composable
-private fun FilmRollSelectorStrip(
-    films: List<FilmProfile>,
-    activeFilm: FilmProfile,
-    onSelectFilm: (FilmProfile) -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(RFilmColors.BodyMatte)
-            .border(0.5.dp, RFilmColors.Hairline)
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        films.forEach { film ->
-            val selected = film.id == activeFilm.id
-            val accent = Color(film.accentColorArgb)
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(if (selected) accent.copy(alpha = 0.16f) else RFilmColors.ControlDeck)
-                    .border(
-                        1.dp,
-                        if (selected) accent else RFilmColors.Hairline,
-                        RoundedCornerShape(4.dp)
-                    )
-                    .clickable { onSelectFilm(film) }
-                    .padding(horizontal = 10.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(width = 4.dp, height = 26.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(accent)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Column {
-                    Text(
-                        text = film.displayName,
-                        color = if (selected) accent else RFilmColors.SilverCream,
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = film.subtitle,
-                        color = RFilmColors.MutedAluminum,
-                        fontSize = 9.sp,
-                        fontFamily = FontFamily.Monospace
-                    )
-                }
-            }
         }
     }
 }
@@ -787,7 +985,7 @@ private fun SmallToggleChip(text: String, active: Boolean, onClick: () -> Unit) 
                 RoundedCornerShape(3.dp)
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 7.dp, vertical = 3.dp)
+            .padding(horizontal = 8.dp, vertical = 4.dp)
     ) {
         Text(
             text = text,
@@ -831,7 +1029,7 @@ private fun EvCompensationDial(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 6.dp),
+                .padding(bottom = 5.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -855,7 +1053,7 @@ private fun EvCompensationDial(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(44.dp)
+                .height(42.dp)
                 .background(RFilmColors.ControlDeck, RoundedCornerShape(4.dp))
                 .border(0.5.dp, RFilmColors.Hairline, RoundedCornerShape(4.dp))
                 .padding(horizontal = 4.dp),
@@ -876,7 +1074,7 @@ private fun EvCompensationDial(
                     Box(
                         modifier = Modifier
                             .width(if (isSelected) 2.5.dp else if (isMajor) 1.5.dp else 1.dp)
-                            .height(if (isSelected) 18.dp else if (isMajor) 12.dp else 7.dp)
+                            .height(if (isSelected) 16.dp else if (isMajor) 11.dp else 7.dp)
                             .background(
                                 when {
                                     isSelected -> accent
@@ -921,7 +1119,6 @@ private fun ManualShutterDeck(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Film-locked ASA badge + Center-Weighted Light Meter readout
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -947,7 +1144,6 @@ private fun ManualShutterDeck(
             )
         }
 
-        // Classic 35mm Shutter Speed Dial
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
@@ -1010,7 +1206,7 @@ private fun MechanicalShutterButton(
 ) {
     Box(
         modifier = Modifier
-            .size(72.dp)
+            .size(68.dp)
             .clip(CircleShape)
             .border(3.dp, RFilmColors.SilverCream, CircleShape)
             .clickable(enabled = !isCapturing, onClick = onClick)
@@ -1021,7 +1217,7 @@ private fun MechanicalShutterButton(
             CircularProgressIndicator(
                 color = accent,
                 strokeWidth = 2.5.dp,
-                modifier = Modifier.size(34.dp)
+                modifier = Modifier.size(32.dp)
             )
         } else {
             Box(
