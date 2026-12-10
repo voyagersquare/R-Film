@@ -278,8 +278,8 @@ object TriXShaderSources {
             vec2 tang = vec2(-dir.y, dir.x);
 
             float baseBlur = 0.00105;
-            vec2 radStep = dir * (baseBlur + 0.0072 * edgeCurve) * invAspect;
-            vec2 tanStep = tang * (baseBlur + 0.0036 * edgeCurve) * invAspect;
+            vec2 radStep = dir * (baseBlur + 0.00698 * edgeCurve) * invAspect;
+            vec2 tanStep = tang * (baseBlur + 0.00349 * edgeCurve) * invAspect;
 
             vec3 c0 = sampleFrameLinearRgb(frameUv);
             vec3 r1 = sampleFrameLinearRgb(frameUv + radStep * 0.52);
@@ -542,8 +542,8 @@ object TriXShaderSources {
             vec2 tang = vec2(-dir.y, dir.x);
 
             float baseBlur = 0.00105;
-            float radMag = baseBlur + 0.0072 * edgeCurve;
-            float tanMag = baseBlur + 0.0036 * edgeCurve;
+            float radMag = baseBlur + 0.00698 * edgeCurve;
+            float tanMag = baseBlur + 0.00349 * edgeCurve;
             vec2 radStep = dir * radMag * invAspect;
             vec2 tanStep = tang * tanMag * invAspect;
 

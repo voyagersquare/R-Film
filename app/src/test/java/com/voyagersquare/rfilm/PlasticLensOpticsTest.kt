@@ -18,8 +18,8 @@ class PlasticLensOpticsTest {
             "plasticLensRadiusNorm(",
             "samplePlasticLensRgb(",
             "0.00105", // gentle center spherical-aberration softness
-            "0.0072",  // progressive radial coma/astigmatism toward edges & corners
-            "0.0036",  // tangential edge softening
+            "0.00698", // progressive radial coma/astigmatism toward edges & corners (-3%)
+            "0.00349", // tangential edge softening (-3%)
             "0.0021",  // faint lateral chromatic aberration at outer edges
             "0.42",    // softened center acutance tapering to 0 at corners
             "uBloomStrength + 0.06",
