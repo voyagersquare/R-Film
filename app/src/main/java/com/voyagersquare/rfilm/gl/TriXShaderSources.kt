@@ -149,10 +149,21 @@ object TriXShaderSources {
             return clamp(uBlackFloor + (uWhitePoint - uBlackFloor) * clamp(sCurve, 0.0, 1.0), 0.0, 1.0);
         }
 
+        float plasticLensRadiusNorm(vec2 frameUv) {
+            vec2 centered = (frameUv - 0.5) * 2.0;
+            vec2 circ = centered * uOutputAspect;
+            float maxCirc = max(length(uOutputAspect), 0.001);
+            return clamp(length(circ) / maxCirc, 0.0, 1.0);
+        }
+
         float applyVignette(vec2 frameUv) {
             vec2 d = (frameUv - 0.5) * 2.0;
             float r2 = dot(d, d);
-            return clamp(1.0 - uVignetteStrength * r2 * 0.5, 0.68, 1.0);
+            float filmVig = clamp(1.0 - uVignetteStrength * r2 * 0.5, 0.68, 1.0);
+            float rNorm = plasticLensRadiusNorm(frameUv);
+            // Authentic plastic point-and-shoot optical cos^4 corner falloff
+            float plasticVig = clamp(1.0 - 0.24 * pow(max(rNorm, 0.0001), 2.3), 0.72, 1.0);
+            return clamp(filmVig * plasticVig, 0.54, 1.0);
         }
 
         // Complete C-41 color negative development stage (Harman Phoenix 200, LomoChrome Metropolis, etc.)
@@ -237,78 +248,137 @@ object TriXShaderSources {
         precision highp float;
 
         uniform samplerExternalOES uTexture;
+        uniform mat4 uTexMatrix;
+        uniform vec2 uCropScale;
         uniform vec2 uTexelStep;
         varying vec2 vTexCoord;
         varying vec2 vFrameUv;
     """ + SHARED_FILM_CORE_GLSL + """
-        vec3 sampleLinearRgb(vec2 coord) {
-            vec3 srgb = clamp(texture2D(uTexture, coord).rgb, 0.0, 1.0);
+        vec3 sampleFrameLinearRgb(vec2 frameUv) {
+            vec2 centered = (clamp(frameUv, vec2(0.0), vec2(1.0)) - 0.5) * uCropScale + 0.5;
+            vec2 oesUv = (uTexMatrix * vec4(centered, 0.0, 1.0)).xy;
+            vec3 srgb = clamp(texture2D(uTexture, clamp(oesUv, vec2(0.0), vec2(1.0))).rgb, 0.0, 1.0);
             return pow(srgb, vec3(2.2));
         }
 
-        float rgbHighlightExcess(vec3 rgb) {
+        // Physical plastic point-and-shoot lens optics (Fujifilm S / 32mm acrylic meniscus):
+        // - Subtle center spherical-aberration softness (never clinical smartphone sharpness)
+        // - Progressive anisotropic radial coma/astigmatism + field curvature toward edges & corners
+        // - Faint lateral chromatic aberration at outer edges (color films)
+        // Applied BEFORE film emulsion so 35mm grain stays authentically crisp even in soft corners.
+        vec3 samplePlasticLensRgb(vec2 frameUv, out float edgeCurve) {
+            vec2 invAspect = 1.0 / max(uOutputAspect, vec2(0.001));
+            vec2 centered = (frameUv - 0.5) * 2.0;
+            vec2 circ = centered * uOutputAspect;
+            float rNorm = plasticLensRadiusNorm(frameUv);
+            float edgeRamp = smoothstep(0.22, 1.0, rNorm);
+            edgeCurve = (edgeRamp > 0.0001) ? pow(edgeRamp, 1.65) : 0.0;
+
+            vec2 dir = (length(circ) > 0.0005) ? normalize(circ) : vec2(1.0, 0.0);
+            vec2 tang = vec2(-dir.y, dir.x);
+
+            float baseBlur = 0.00105;
+            vec2 radStep = dir * (baseBlur + 0.0072 * edgeCurve) * invAspect;
+            vec2 tanStep = tang * (baseBlur + 0.0036 * edgeCurve) * invAspect;
+
+            vec3 c0 = sampleFrameLinearRgb(frameUv);
+            vec3 r1 = sampleFrameLinearRgb(frameUv + radStep * 0.52);
+            vec3 r2 = sampleFrameLinearRgb(frameUv - radStep * 0.52);
+            vec3 r3 = sampleFrameLinearRgb(frameUv + radStep);
+            vec3 r4 = sampleFrameLinearRgb(frameUv - radStep);
+            vec3 t1 = sampleFrameLinearRgb(frameUv + tanStep * 0.82);
+            vec3 t2 = sampleFrameLinearRgb(frameUv - tanStep * 0.82);
+            vec3 d1 = sampleFrameLinearRgb(frameUv + (radStep * 0.65 + tanStep * 0.65));
+            vec3 d2 = sampleFrameLinearRgb(frameUv - (radStep * 0.65 + tanStep * 0.65));
+
+            float centerW = mix(0.38, 0.16, edgeCurve);
+            float lobeSum = 1.0 - centerW;
+            vec3 optical = c0 * centerW +
+                (r1 + r2) * (lobeSum * 0.175) +
+                (r3 + r4) * (lobeSum * 0.115) +
+                (t1 + t2) * (lobeSum * 0.125) +
+                (d1 + d2) * (lobeSum * 0.085);
+
+            if (uIsColor > 0.5 && edgeCurve > 0.04) {
+                vec2 caStep = dir * (0.0021 * edgeCurve) * invAspect;
+                float rShift = sampleFrameLinearRgb(frameUv + caStep).r;
+                float bShift = sampleFrameLinearRgb(frameUv - caStep).b;
+                float caMix = 0.55 * edgeCurve;
+                optical.r = mix(optical.r, rShift, caMix);
+                optical.b = mix(optical.b, bShift, caMix);
+            }
+
+            return optical;
+        }
+
+        float rgbHighlightExcess(vec3 rgb, float threshold) {
             float peak = max(rgb.r, max(rgb.g, rgb.b));
             float luma = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
-            return max(mix(luma, peak, 0.45) - uBloomThreshold, 0.0);
+            return max(mix(luma, peak, 0.45) - threshold, 0.0);
         }
 
         void main() {
-            vec3 centerRgb = sampleLinearRgb(vTexCoord);
+            float edgeCurve = 0.0;
+            vec3 centerRgb = samplePlasticLensRgb(vFrameUv, edgeCurve);
             float vig = applyVignette(vFrameUv);
+            vec2 invAspect = 1.0 / max(uOutputAspect, vec2(0.001));
+            float effAcutance = uAcutance * 0.42 * (1.0 - edgeCurve);
+            float effBloomStrength = uBloomStrength + 0.06;
+            float effBloomThreshold = min(uBloomThreshold, 0.78);
 
             if (uIsColor > 0.5) {
-                // Color negative path (e.g. Harman Phoenix 200)
+                // Color negative path through plastic P&S optics
                 float cLum = dot(centerRgb, vec3(0.2126, 0.7152, 0.0722));
-                vec2 acStep = uTexelStep * 1.15;
+                vec2 acStep = vec2(0.0011) * invAspect;
                 float nLum = 0.25 * (
-                    dot(sampleLinearRgb(vTexCoord + vec2(acStep.x, 0.0)), vec3(0.2126, 0.7152, 0.0722)) +
-                    dot(sampleLinearRgb(vTexCoord - vec2(acStep.x, 0.0)), vec3(0.2126, 0.7152, 0.0722)) +
-                    dot(sampleLinearRgb(vTexCoord + vec2(0.0, acStep.y)), vec3(0.2126, 0.7152, 0.0722)) +
-                    dot(sampleLinearRgb(vTexCoord - vec2(0.0, acStep.y)), vec3(0.2126, 0.7152, 0.0722))
+                    dot(sampleFrameLinearRgb(vFrameUv + vec2(acStep.x, 0.0)), vec3(0.2126, 0.7152, 0.0722)) +
+                    dot(sampleFrameLinearRgb(vFrameUv - vec2(acStep.x, 0.0)), vec3(0.2126, 0.7152, 0.0722)) +
+                    dot(sampleFrameLinearRgb(vFrameUv + vec2(0.0, acStep.y)), vec3(0.2126, 0.7152, 0.0722)) +
+                    dot(sampleFrameLinearRgb(vFrameUv - vec2(0.0, acStep.y)), vec3(0.2126, 0.7152, 0.0722))
                 );
-                float detailScale = 1.0 + ((cLum - nLum) * smoothstep(0.02, 0.16, cLum) * uAcutance) / max(cLum, 0.06);
-                vec3 sharpRgb = max(centerRgb * clamp(detailScale, 0.75, 1.35), vec3(0.0));
+                float detailScale = 1.0 + ((cLum - nLum) * smoothstep(0.02, 0.16, cLum) * effAcutance) / max(cLum, 0.06);
+                vec3 sharpRgb = max(centerRgb * clamp(detailScale, 0.80, 1.25), vec3(0.0));
 
-                // Two-ring radial red-orange halation scatter (no anti-halation layer)
-                vec2 bStep1 = uTexelStep * 5.5;
-                vec2 bStep2 = uTexelStep * 12.0;
+                // Resolution-independent two-ring optical bloom & halation scatter
+                vec2 bStep1 = vec2(0.0048) * invAspect;
+                vec2 bStep2 = vec2(0.0115) * invAspect;
                 float hAccum = 0.0;
-                hAccum += rgbHighlightExcess(sampleLinearRgb(vTexCoord + vec2( bStep1.x,  bStep1.y))) * 0.15;
-                hAccum += rgbHighlightExcess(sampleLinearRgb(vTexCoord + vec2(-bStep1.x,  bStep1.y))) * 0.15;
-                hAccum += rgbHighlightExcess(sampleLinearRgb(vTexCoord + vec2( bStep1.x, -bStep1.y))) * 0.15;
-                hAccum += rgbHighlightExcess(sampleLinearRgb(vTexCoord + vec2(-bStep1.x, -bStep1.y))) * 0.15;
-                hAccum += rgbHighlightExcess(sampleLinearRgb(vTexCoord + vec2( bStep2.x,  0.0))) * 0.10;
-                hAccum += rgbHighlightExcess(sampleLinearRgb(vTexCoord - vec2( bStep2.x,  0.0))) * 0.10;
-                hAccum += rgbHighlightExcess(sampleLinearRgb(vTexCoord + vec2( 0.0,  bStep2.y))) * 0.10;
-                hAccum += rgbHighlightExcess(sampleLinearRgb(vTexCoord - vec2( 0.0,  bStep2.y))) * 0.10;
+                hAccum += rgbHighlightExcess(sampleFrameLinearRgb(vFrameUv + vec2( bStep1.x,  bStep1.y)), effBloomThreshold) * 0.15;
+                hAccum += rgbHighlightExcess(sampleFrameLinearRgb(vFrameUv + vec2(-bStep1.x,  bStep1.y)), effBloomThreshold) * 0.15;
+                hAccum += rgbHighlightExcess(sampleFrameLinearRgb(vFrameUv + vec2( bStep1.x, -bStep1.y)), effBloomThreshold) * 0.15;
+                hAccum += rgbHighlightExcess(sampleFrameLinearRgb(vFrameUv + vec2(-bStep1.x, -bStep1.y)), effBloomThreshold) * 0.15;
+                hAccum += rgbHighlightExcess(sampleFrameLinearRgb(vFrameUv + vec2( bStep2.x,  0.0)), effBloomThreshold) * 0.10;
+                hAccum += rgbHighlightExcess(sampleFrameLinearRgb(vFrameUv - vec2( bStep2.x,  0.0)), effBloomThreshold) * 0.10;
+                hAccum += rgbHighlightExcess(sampleFrameLinearRgb(vFrameUv + vec2( 0.0,  bStep2.y)), effBloomThreshold) * 0.10;
+                hAccum += rgbHighlightExcess(sampleFrameLinearRgb(vFrameUv - vec2( 0.0,  bStep2.y)), effBloomThreshold) * 0.10;
 
-                vec3 litRgb = (sharpRgb + uHalationTint * (hAccum * uBloomStrength)) * vig;
+                vec3 litRgb = (sharpRgb + uHalationTint * (hAccum * effBloomStrength)) * vig;
                 gl_FragColor = vec4(developColorNegative(litRgb, vFrameUv), 1.0);
             } else {
-                // Monochrome panchromatic path (Kodak Tri-X 400)
+                // Monochrome panchromatic path through plastic P&S optics
                 float center = dot(centerRgb, uSpectralWeights);
-                vec2 acStep = uTexelStep * 1.15;
+                vec2 acStep = vec2(0.0011) * invAspect;
                 float nAvg = 0.25 * (
-                    dot(sampleLinearRgb(vTexCoord + vec2(acStep.x, 0.0)), uSpectralWeights) +
-                    dot(sampleLinearRgb(vTexCoord - vec2(acStep.x, 0.0)), uSpectralWeights) +
-                    dot(sampleLinearRgb(vTexCoord + vec2(0.0, acStep.y)), uSpectralWeights) +
-                    dot(sampleLinearRgb(vTexCoord - vec2(0.0, acStep.y)), uSpectralWeights)
+                    dot(sampleFrameLinearRgb(vFrameUv + vec2(acStep.x, 0.0)), uSpectralWeights) +
+                    dot(sampleFrameLinearRgb(vFrameUv - vec2(acStep.x, 0.0)), uSpectralWeights) +
+                    dot(sampleFrameLinearRgb(vFrameUv + vec2(0.0, acStep.y)), uSpectralWeights) +
+                    dot(sampleFrameLinearRgb(vFrameUv - vec2(0.0, acStep.y)), uSpectralWeights)
                 );
                 float detail = (center - nAvg) * smoothstep(0.015, 0.14, center);
 
-                vec2 bStep1 = uTexelStep * 4.5;
-                vec2 bStep2 = uTexelStep * 9.0;
+                vec2 bStep1 = vec2(0.0038) * invAspect;
+                vec2 bStep2 = vec2(0.0085) * invAspect;
                 float bAccum = 0.0;
-                bAccum += max(dot(sampleLinearRgb(vTexCoord + vec2( bStep1.x,  bStep1.y)), uSpectralWeights) - uBloomThreshold, 0.0) * 0.15;
-                bAccum += max(dot(sampleLinearRgb(vTexCoord + vec2(-bStep1.x,  bStep1.y)), uSpectralWeights) - uBloomThreshold, 0.0) * 0.15;
-                bAccum += max(dot(sampleLinearRgb(vTexCoord + vec2( bStep1.x, -bStep1.y)), uSpectralWeights) - uBloomThreshold, 0.0) * 0.15;
-                bAccum += max(dot(sampleLinearRgb(vTexCoord + vec2(-bStep1.x, -bStep1.y)), uSpectralWeights) - uBloomThreshold, 0.0) * 0.15;
-                bAccum += max(dot(sampleLinearRgb(vTexCoord + vec2( bStep2.x,  0.0)), uSpectralWeights) - uBloomThreshold, 0.0) * 0.10;
-                bAccum += max(dot(sampleLinearRgb(vTexCoord - vec2( bStep2.x,  0.0)), uSpectralWeights) - uBloomThreshold, 0.0) * 0.10;
-                bAccum += max(dot(sampleLinearRgb(vTexCoord + vec2( 0.0,  bStep2.y)), uSpectralWeights) - uBloomThreshold, 0.0) * 0.10;
-                bAccum += max(dot(sampleLinearRgb(vTexCoord - vec2( 0.0,  bStep2.y)), uSpectralWeights) - uBloomThreshold, 0.0) * 0.10;
+                bAccum += max(dot(sampleFrameLinearRgb(vFrameUv + vec2( bStep1.x,  bStep1.y)), uSpectralWeights) - effBloomThreshold, 0.0) * 0.15;
+                bAccum += max(dot(sampleFrameLinearRgb(vFrameUv + vec2(-bStep1.x,  bStep1.y)), uSpectralWeights) - effBloomThreshold, 0.0) * 0.15;
+                bAccum += max(dot(sampleFrameLinearRgb(vFrameUv + vec2( bStep1.x, -bStep1.y)), uSpectralWeights) - effBloomThreshold, 0.0) * 0.15;
+                bAccum += max(dot(sampleFrameLinearRgb(vFrameUv + vec2(-bStep1.x, -bStep1.y)), uSpectralWeights) - effBloomThreshold, 0.0) * 0.15;
+                bAccum += max(dot(sampleFrameLinearRgb(vFrameUv + vec2( bStep2.x,  0.0)), uSpectralWeights) - effBloomThreshold, 0.0) * 0.10;
+                bAccum += max(dot(sampleFrameLinearRgb(vFrameUv - vec2( bStep2.x,  0.0)), uSpectralWeights) - effBloomThreshold, 0.0) * 0.10;
+                bAccum += max(dot(sampleFrameLinearRgb(vFrameUv + vec2( 0.0,  bStep2.y)), uSpectralWeights) - effBloomThreshold, 0.0) * 0.10;
+                bAccum += max(dot(sampleFrameLinearRgb(vFrameUv - vec2( 0.0,  bStep2.y)), uSpectralWeights) - effBloomThreshold, 0.0) * 0.10;
 
-                float lum = max(center + detail * uAcutance + bAccum * uBloomStrength, 0.0) * vig;
+                float lum = max(center + detail * effAcutance + bAccum * effBloomStrength, 0.0) * vig;
                 float tone = applyFilmToneCurve(lum);
                 tone = clamp(tone + triXGrain(vFrameUv, tone), 0.0, 1.0);
                 gl_FragColor = vec4(vec3(tone) * uPaperTint, 1.0);
@@ -426,6 +496,7 @@ object TriXShaderSources {
         uniform vec2 uCropScale;
         uniform vec2 uTexelStep;
         uniform float uInputIsLinear;
+        uniform float uMipLodScale;
 
         in vec2 vFrameUv;
         out vec4 fragColor;
@@ -443,76 +514,144 @@ object TriXShaderSources {
             }
         }
 
-        vec3 sampleLinearRgb(vec2 srcUv) {
-            vec3 rgb = max(texture(uSourceTex, clamp(srcUv, vec2(0.0), vec2(1.0))).rgb, vec3(0.0));
+        vec3 sampleLinearRgbLod(vec2 srcUv, float lod) {
+            vec2 clampedUv = clamp(srcUv, vec2(0.0), vec2(1.0));
+            vec3 rgb = max(textureLod(uSourceTex, clampedUv, lod * uMipLodScale).rgb, vec3(0.0));
             return (uInputIsLinear > 0.5) ? rgb : pow(clamp(rgb, 0.0, 1.0), vec3(2.2));
         }
 
-        float rgbHighlightExcess(vec3 rgb) {
+        vec3 sampleFrameLinearRgbLod(vec2 frameUv, float lod) {
+            return sampleLinearRgbLod(mapFrameToSourceUv(clamp(frameUv, vec2(0.0), vec2(1.0))), lod);
+        }
+
+        // Physical plastic point-and-shoot lens optics (1:1 parity with Live Preview + mip-assisted
+        // smooth PSF so high-contrast branches/edges stay silky with zero tap ghosting at 12MP/50MP):
+        // - Subtle center spherical-aberration softness (never clinical smartphone sharpness)
+        // - Progressive anisotropic radial coma/astigmatism + field curvature toward edges & corners
+        // - Faint lateral chromatic aberration at outer edges (color films)
+        // Applied BEFORE film emulsion so 35mm grain stays authentically crisp even in soft corners.
+        vec3 samplePlasticLensRgb(vec2 frameUv, out float edgeCurve, out float effectiveMinPx) {
+            vec2 invAspect = 1.0 / max(uOutputAspect, vec2(0.001));
+            vec2 centered = (frameUv - 0.5) * 2.0;
+            vec2 circ = centered * uOutputAspect;
+            float rNorm = plasticLensRadiusNorm(frameUv);
+            float edgeRamp = smoothstep(0.22, 1.0, rNorm);
+            edgeCurve = (edgeRamp > 0.0001) ? pow(edgeRamp, 1.65) : 0.0;
+
+            vec2 dir = (length(circ) > 0.0005) ? normalize(circ) : vec2(1.0, 0.0);
+            vec2 tang = vec2(-dir.y, dir.x);
+
+            float baseBlur = 0.00105;
+            float radMag = baseBlur + 0.0072 * edgeCurve;
+            float tanMag = baseBlur + 0.0036 * edgeCurve;
+            vec2 radStep = dir * radMag * invAspect;
+            vec2 tanStep = tang * tanMag * invAspect;
+
+            float minSrcDim = 1.0 / max(max(uTexelStep.x, uTexelStep.y), 0.00001);
+            effectiveMinPx = minSrcDim * min(uCropScale.x, uCropScale.y);
+            float tapLod = clamp(log2(max(radMag * effectiveMinPx * 0.48, 1.0)), 0.0, 3.0);
+
+            vec3 c0 = sampleFrameLinearRgbLod(frameUv, tapLod * 0.65);
+            vec3 r1 = sampleFrameLinearRgbLod(frameUv + radStep * 0.52, tapLod * 0.85);
+            vec3 r2 = sampleFrameLinearRgbLod(frameUv - radStep * 0.52, tapLod * 0.85);
+            vec3 r3 = sampleFrameLinearRgbLod(frameUv + radStep, tapLod);
+            vec3 r4 = sampleFrameLinearRgbLod(frameUv - radStep, tapLod);
+            vec3 t1 = sampleFrameLinearRgbLod(frameUv + tanStep * 0.82, tapLod * 0.85);
+            vec3 t2 = sampleFrameLinearRgbLod(frameUv - tanStep * 0.82, tapLod * 0.85);
+            vec3 d1 = sampleFrameLinearRgbLod(frameUv + (radStep * 0.65 + tanStep * 0.65), tapLod);
+            vec3 d2 = sampleFrameLinearRgbLod(frameUv - (radStep * 0.65 + tanStep * 0.65), tapLod);
+
+            float centerW = mix(0.38, 0.16, edgeCurve);
+            float lobeSum = 1.0 - centerW;
+            vec3 optical = c0 * centerW +
+                (r1 + r2) * (lobeSum * 0.175) +
+                (r3 + r4) * (lobeSum * 0.115) +
+                (t1 + t2) * (lobeSum * 0.125) +
+                (d1 + d2) * (lobeSum * 0.085);
+
+            if (uIsColor > 0.5 && edgeCurve > 0.04) {
+                vec2 caStep = dir * (0.0021 * edgeCurve) * invAspect;
+                float rShift = sampleFrameLinearRgbLod(frameUv + caStep, tapLod * 0.85).r;
+                float bShift = sampleFrameLinearRgbLod(frameUv - caStep, tapLod * 0.85).b;
+                float caMix = 0.55 * edgeCurve;
+                optical.r = mix(optical.r, rShift, caMix);
+                optical.b = mix(optical.b, bShift, caMix);
+            }
+
+            return optical;
+        }
+
+        float rgbHighlightExcess(vec3 rgb, float threshold) {
             float peak = max(rgb.r, max(rgb.g, rgb.b));
             float luma = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
-            return max(mix(luma, peak, 0.45) - uBloomThreshold, 0.0);
+            return max(mix(luma, peak, 0.45) - threshold, 0.0);
         }
 
         void main() {
-            vec2 srcUv = mapFrameToSourceUv(vFrameUv);
-            vec3 centerRgb = sampleLinearRgb(srcUv);
+            float edgeCurve = 0.0;
+            float effectiveMinPx = 1080.0;
+            vec3 centerRgb = samplePlasticLensRgb(vFrameUv, edgeCurve, effectiveMinPx);
             float vig = applyVignette(vFrameUv);
-
-            vec2 acStep = max(uTexelStep * 1.4, vec2(0.00055));
-            vec2 normAxis = uTexelStep / min(uTexelStep.x, uTexelStep.y);
+            vec2 invAspect = 1.0 / max(uOutputAspect, vec2(0.001));
+            float effAcutance = uAcutance * 0.42 * (1.0 - edgeCurve);
+            float effBloomStrength = uBloomStrength + 0.06;
+            float effBloomThreshold = min(uBloomThreshold, 0.78);
+            float acLod = clamp(log2(max(effectiveMinPx * 0.0011, 1.0)), 0.0, 2.0);
+            float bloomLod = clamp(log2(max(effectiveMinPx * 0.0045, 1.0)), 0.0, 3.0);
 
             if (uIsColor > 0.5) {
-                // Color negative still path (Harman Phoenix 200)
+                // Color negative still path through plastic P&S optics
                 float cLum = dot(centerRgb, vec3(0.2126, 0.7152, 0.0722));
+                vec2 acStep = vec2(0.0011) * invAspect;
                 float nLum = 0.25 * (
-                    dot(sampleLinearRgb(srcUv + vec2(acStep.x, 0.0)), vec3(0.2126, 0.7152, 0.0722)) +
-                    dot(sampleLinearRgb(srcUv - vec2(acStep.x, 0.0)), vec3(0.2126, 0.7152, 0.0722)) +
-                    dot(sampleLinearRgb(srcUv + vec2(0.0, acStep.y)), vec3(0.2126, 0.7152, 0.0722)) +
-                    dot(sampleLinearRgb(srcUv - vec2(0.0, acStep.y)), vec3(0.2126, 0.7152, 0.0722))
+                    dot(sampleFrameLinearRgbLod(vFrameUv + vec2(acStep.x, 0.0), acLod), vec3(0.2126, 0.7152, 0.0722)) +
+                    dot(sampleFrameLinearRgbLod(vFrameUv - vec2(acStep.x, 0.0), acLod), vec3(0.2126, 0.7152, 0.0722)) +
+                    dot(sampleFrameLinearRgbLod(vFrameUv + vec2(0.0, acStep.y), acLod), vec3(0.2126, 0.7152, 0.0722)) +
+                    dot(sampleFrameLinearRgbLod(vFrameUv - vec2(0.0, acStep.y), acLod), vec3(0.2126, 0.7152, 0.0722))
                 );
-                float detailScale = 1.0 + ((cLum - nLum) * smoothstep(0.02, 0.16, cLum) * uAcutance) / max(cLum, 0.06);
-                vec3 sharpRgb = max(centerRgb * clamp(detailScale, 0.75, 1.35), vec3(0.0));
+                float detailScale = 1.0 + ((cLum - nLum) * smoothstep(0.02, 0.16, cLum) * effAcutance) / max(cLum, 0.06);
+                vec3 sharpRgb = max(centerRgb * clamp(detailScale, 0.80, 1.25), vec3(0.0));
 
-                // Resolution-normalized red-orange halation (~0.5% and ~1.15% of frame width)
-                vec2 bStep1 = vec2(0.0048) * normAxis;
-                vec2 bStep2 = vec2(0.0115) * normAxis;
+                // Resolution-normalized two-ring optical bloom & halation scatter
+                vec2 bStep1 = vec2(0.0048) * invAspect;
+                vec2 bStep2 = vec2(0.0115) * invAspect;
                 float hAccum = 0.0;
-                hAccum += rgbHighlightExcess(sampleLinearRgb(srcUv + vec2( bStep1.x,  bStep1.y))) * 0.15;
-                hAccum += rgbHighlightExcess(sampleLinearRgb(srcUv + vec2(-bStep1.x,  bStep1.y))) * 0.15;
-                hAccum += rgbHighlightExcess(sampleLinearRgb(srcUv + vec2( bStep1.x, -bStep1.y))) * 0.15;
-                hAccum += rgbHighlightExcess(sampleLinearRgb(srcUv + vec2(-bStep1.x, -bStep1.y))) * 0.15;
-                hAccum += rgbHighlightExcess(sampleLinearRgb(srcUv + vec2( bStep2.x,  0.0))) * 0.10;
-                hAccum += rgbHighlightExcess(sampleLinearRgb(srcUv - vec2( bStep2.x,  0.0))) * 0.10;
-                hAccum += rgbHighlightExcess(sampleLinearRgb(srcUv + vec2( 0.0,  bStep2.y))) * 0.10;
-                hAccum += rgbHighlightExcess(sampleLinearRgb(srcUv - vec2( 0.0,  bStep2.y))) * 0.10;
+                hAccum += rgbHighlightExcess(sampleFrameLinearRgbLod(vFrameUv + vec2( bStep1.x,  bStep1.y), bloomLod), effBloomThreshold) * 0.15;
+                hAccum += rgbHighlightExcess(sampleFrameLinearRgbLod(vFrameUv + vec2(-bStep1.x,  bStep1.y), bloomLod), effBloomThreshold) * 0.15;
+                hAccum += rgbHighlightExcess(sampleFrameLinearRgbLod(vFrameUv + vec2( bStep1.x, -bStep1.y), bloomLod), effBloomThreshold) * 0.15;
+                hAccum += rgbHighlightExcess(sampleFrameLinearRgbLod(vFrameUv + vec2(-bStep1.x, -bStep1.y), bloomLod), effBloomThreshold) * 0.15;
+                hAccum += rgbHighlightExcess(sampleFrameLinearRgbLod(vFrameUv + vec2( bStep2.x,  0.0), bloomLod), effBloomThreshold) * 0.10;
+                hAccum += rgbHighlightExcess(sampleFrameLinearRgbLod(vFrameUv - vec2( bStep2.x,  0.0), bloomLod), effBloomThreshold) * 0.10;
+                hAccum += rgbHighlightExcess(sampleFrameLinearRgbLod(vFrameUv + vec2( 0.0,  bStep2.y), bloomLod), effBloomThreshold) * 0.10;
+                hAccum += rgbHighlightExcess(sampleFrameLinearRgbLod(vFrameUv - vec2( 0.0,  bStep2.y), bloomLod), effBloomThreshold) * 0.10;
 
-                vec3 litRgb = (sharpRgb + uHalationTint * (hAccum * uBloomStrength)) * vig;
+                vec3 litRgb = (sharpRgb + uHalationTint * (hAccum * effBloomStrength)) * vig;
                 fragColor = vec4(developColorNegative(litRgb, vFrameUv), 1.0);
             } else {
-                // Monochrome panchromatic still path (Kodak Tri-X 400)
+                // Monochrome panchromatic still path through plastic P&S optics
                 float center = dot(centerRgb, uSpectralWeights);
+                vec2 acStep = vec2(0.0011) * invAspect;
                 float nAvg = 0.25 * (
-                    dot(sampleLinearRgb(srcUv + vec2(acStep.x, 0.0)), uSpectralWeights) +
-                    dot(sampleLinearRgb(srcUv - vec2(acStep.x, 0.0)), uSpectralWeights) +
-                    dot(sampleLinearRgb(srcUv + vec2(0.0, acStep.y)), uSpectralWeights) +
-                    dot(sampleLinearRgb(srcUv - vec2(0.0, acStep.y)), uSpectralWeights)
+                    dot(sampleFrameLinearRgbLod(vFrameUv + vec2(acStep.x, 0.0), acLod), uSpectralWeights) +
+                    dot(sampleFrameLinearRgbLod(vFrameUv - vec2(acStep.x, 0.0), acLod), uSpectralWeights) +
+                    dot(sampleFrameLinearRgbLod(vFrameUv + vec2(0.0, acStep.y), acLod), uSpectralWeights) +
+                    dot(sampleFrameLinearRgbLod(vFrameUv - vec2(0.0, acStep.y), acLod), uSpectralWeights)
                 );
                 float detail = (center - nAvg) * smoothstep(0.015, 0.14, center);
 
-                vec2 bStep1 = vec2(0.0038) * normAxis;
-                vec2 bStep2 = vec2(0.0085) * normAxis;
+                vec2 bStep1 = vec2(0.0038) * invAspect;
+                vec2 bStep2 = vec2(0.0085) * invAspect;
                 float bAccum = 0.0;
-                bAccum += max(dot(sampleLinearRgb(srcUv + vec2( bStep1.x,  bStep1.y)), uSpectralWeights) - uBloomThreshold, 0.0) * 0.15;
-                bAccum += max(dot(sampleLinearRgb(srcUv + vec2(-bStep1.x,  bStep1.y)), uSpectralWeights) - uBloomThreshold, 0.0) * 0.15;
-                bAccum += max(dot(sampleLinearRgb(srcUv + vec2( bStep1.x, -bStep1.y)), uSpectralWeights) - uBloomThreshold, 0.0) * 0.15;
-                bAccum += max(dot(sampleLinearRgb(srcUv + vec2(-bStep1.x, -bStep1.y)), uSpectralWeights) - uBloomThreshold, 0.0) * 0.15;
-                bAccum += max(dot(sampleLinearRgb(srcUv + vec2( bStep2.x,  0.0)), uSpectralWeights) - uBloomThreshold, 0.0) * 0.10;
-                bAccum += max(dot(sampleLinearRgb(srcUv - vec2( bStep2.x,  0.0)), uSpectralWeights) - uBloomThreshold, 0.0) * 0.10;
-                bAccum += max(dot(sampleLinearRgb(srcUv + vec2( 0.0,  bStep2.y)), uSpectralWeights) - uBloomThreshold, 0.0) * 0.10;
-                bAccum += max(dot(sampleLinearRgb(srcUv - vec2( 0.0,  bStep2.y)), uSpectralWeights) - uBloomThreshold, 0.0) * 0.10;
+                bAccum += max(dot(sampleFrameLinearRgbLod(vFrameUv + vec2( bStep1.x,  bStep1.y), bloomLod), uSpectralWeights) - effBloomThreshold, 0.0) * 0.15;
+                bAccum += max(dot(sampleFrameLinearRgbLod(vFrameUv + vec2(-bStep1.x,  bStep1.y), bloomLod), uSpectralWeights) - effBloomThreshold, 0.0) * 0.15;
+                bAccum += max(dot(sampleFrameLinearRgbLod(vFrameUv + vec2( bStep1.x, -bStep1.y), bloomLod), uSpectralWeights) - effBloomThreshold, 0.0) * 0.15;
+                bAccum += max(dot(sampleFrameLinearRgbLod(vFrameUv + vec2(-bStep1.x, -bStep1.y), bloomLod), uSpectralWeights) - effBloomThreshold, 0.0) * 0.15;
+                bAccum += max(dot(sampleFrameLinearRgbLod(vFrameUv + vec2( bStep2.x,  0.0), bloomLod), uSpectralWeights) - effBloomThreshold, 0.0) * 0.10;
+                bAccum += max(dot(sampleFrameLinearRgbLod(vFrameUv - vec2( bStep2.x,  0.0), bloomLod), uSpectralWeights) - effBloomThreshold, 0.0) * 0.10;
+                bAccum += max(dot(sampleFrameLinearRgbLod(vFrameUv + vec2( 0.0,  bStep2.y), bloomLod), uSpectralWeights) - effBloomThreshold, 0.0) * 0.10;
+                bAccum += max(dot(sampleFrameLinearRgbLod(vFrameUv - vec2( 0.0,  bStep2.y), bloomLod), uSpectralWeights) - effBloomThreshold, 0.0) * 0.10;
 
-                float lum = max(center + detail * uAcutance + bAccum * uBloomStrength, 0.0) * vig;
+                float lum = max(center + detail * effAcutance + bAccum * effBloomStrength, 0.0) * vig;
                 float tone = applyFilmToneCurve(lum);
                 tone = clamp(tone + triXGrain(vFrameUv, tone), 0.0, 1.0);
                 fragColor = vec4(vec3(tone) * uPaperTint, 1.0);

@@ -381,13 +381,25 @@ class StillPhotoProcessor(private val context: Context) {
             GLES30.glViewport(0, 0, outW, outH)
             GLES30.glUseProgram(stillProgram)
 
+            // Generate mipmaps on sourceTexId so full-res plastic P&S optical PSF is silky-smooth
+            // with zero discrete-tap ghosting at 12MP/50MP; falls back cleanly to GL_LINEAR if unsupported.
+            while (GLES30.glGetError() != GLES30.GL_NO_ERROR) { /* clear prior state */ }
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTexId)
+            GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
+            val mipmapsReady = (GLES30.glGetError() == GLES30.GL_NO_ERROR)
+            GLES30.glTexParameteri(
+                GLES30.GL_TEXTURE_2D,
+                GLES30.GL_TEXTURE_MIN_FILTER,
+                if (mipmapsReady) GLES30.GL_LINEAR_MIPMAP_LINEAR else GLES30.GL_LINEAR
+            )
+
             GlUtils.setUniform1i(stillProgram, "uSourceTex", 0)
             GlUtils.setUniform1i(stillProgram, "uRotationDegrees", normRot)
             GlUtils.setUniform2f(stillProgram, "uCropScale", cropU, cropV)
             GlUtils.setUniform2f(stillProgram, "uTexelStep", 1.0f / srcW.toFloat(), 1.0f / srcH.toFloat())
             GlUtils.setUniform1f(stillProgram, "uInputIsLinear", if (inputIsLinear) 1.0f else 0.0f)
+            GlUtils.setUniform1f(stillProgram, "uMipLodScale", if (mipmapsReady) 1.0f else 0.0f)
 
             val uniqueGrainSeed = Random.nextFloat() * 100.0f + 1.0f
             GlUtils.bindFilmProfileUniforms(
