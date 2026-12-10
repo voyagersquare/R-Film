@@ -10,7 +10,8 @@ object FilmCatalog {
         LomoChromeMetropolis.Profile,
         LomographyPotsdamKino100.Profile,
         KodakEktar100.Profile,
-        AgfaVista200.Profile
+        AgfaVista200.Profile,
+        AdoxColorMission200.Profile
     )
 
     fun byId(id: String?): FilmProfile {
