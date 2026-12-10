@@ -7,7 +7,8 @@ object FilmCatalog {
     val all: List<FilmProfile> = listOf(
         KodakTriX400.Profile,
         HarmanPhoenix200.Profile,
-        LomoChromeMetropolis.Profile
+        LomoChromeMetropolis.Profile,
+        LomographyPotsdamKino100.Profile
     )
 
     fun byId(id: String?): FilmProfile {
