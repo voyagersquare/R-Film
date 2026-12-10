@@ -8,7 +8,8 @@ object FilmCatalog {
         KodakTriX400.Profile,
         HarmanPhoenix200.Profile,
         LomoChromeMetropolis.Profile,
-        LomographyPotsdamKino100.Profile
+        LomographyPotsdamKino100.Profile,
+        KodakEktar100.Profile
     )
 
     fun byId(id: String?): FilmProfile {

@@ -13,8 +13,8 @@ class HarmanPhoenix200Test {
     private val triX = KodakTriX400.Profile
 
     @Test
-    fun catalogContainsAllFourFilmProfiles() {
-        assertEquals(4, FilmCatalog.all.size)
+    fun catalogContainsAllFiveFilmProfiles() {
+        assertEquals(5, FilmCatalog.all.size)
         assertEquals(triX.id, FilmCatalog.byId(triX.id).id)
         assertEquals(phoenix.id, FilmCatalog.byId(phoenix.id).id)
         assertEquals(triX.id, FilmCatalog.byId("unknown").id)
