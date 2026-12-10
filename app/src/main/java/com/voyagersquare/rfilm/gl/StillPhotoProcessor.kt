@@ -19,6 +19,7 @@ import androidx.exifinterface.media.ExifInterface
 import com.voyagersquare.rfilm.camera.FrameAspect
 import com.voyagersquare.rfilm.film.FilmProfile
 import com.voyagersquare.rfilm.film.RawColorScience
+import com.voyagersquare.rfilm.film.RawExposureCalibrator
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -48,7 +49,9 @@ data class RawCapturePayload(
     val iso: Int,
     val shutterNs: Long,
     val equivalent35mm: Int = 23,
-    val aperture: Float = 0f
+    val aperture: Float = 0f,
+    val evCompensation: Float = 0.0f,
+    val isManualExposure: Boolean = false
 )
 
 data class JpegCapturePayload(
@@ -228,7 +231,20 @@ class StillPhotoProcessor(private val context: Context) {
                 payload.wbGains[1],
                 payload.wbGains[2]
             )
-            GlUtils.setUniform1f(demosaicProgram, "uPostRawBoost", payload.postRawBoost)
+            val calibratedGain = RawExposureCalibrator.calibrateRawExposureGain(
+                rawPixels = payload.rawPixels,
+                width = rawW,
+                height = rawH,
+                cfaPattern = payload.cfaPattern,
+                blackLevel = payload.blackLevel,
+                whiteLevel = payload.whiteLevel,
+                wbGains = payload.wbGains,
+                postRawBoost = payload.postRawBoost,
+                digitalZoomRatio = payload.digitalZoomRatio,
+                isManualExposure = payload.isManualExposure,
+                evCompensation = payload.evCompensation
+            )
+            GlUtils.setUniform1f(demosaicProgram, "uPostRawBoost", payload.postRawBoost * calibratedGain)
 
             val matLoc = GLES30.glGetUniformLocation(demosaicProgram, "uCamToSrgb")
             if (matLoc >= 0) {

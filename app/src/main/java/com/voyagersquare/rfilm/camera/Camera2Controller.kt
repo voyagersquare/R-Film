@@ -106,6 +106,9 @@ class Camera2Controller(
     private var exposureMode: ExposureMode = ExposureMode.AUTO
 
     @Volatile
+    private var evCompensation: Float = 0.0f
+
+    @Volatile
     private var evCompSteps: Int = 0
 
     @Volatile
@@ -132,6 +135,8 @@ class Camera2Controller(
         val digitalZoomRatio: Float,
         val equivalent35mm: Int,
         val aperture: Float,
+        val evCompensation: Float,
+        val isManualExposure: Boolean,
         val onRawReady: (RawCapturePayload) -> Unit,
         val onJpegReady: (JpegCapturePayload) -> Unit,
         val onFailure: (String) -> Unit
@@ -186,10 +191,11 @@ class Camera2Controller(
         }
     }
 
-    fun setExposureMode(mode: ExposureMode, shutterNs: Long, evSteps: Int) {
+    fun setExposureMode(mode: ExposureMode, shutterNs: Long, evCompensation: Float) {
         exposureMode = mode
         manualShutterNs = shutterNs.coerceIn(capabilities.exposureTimeRangeNs)
-        evCompSteps = evSteps.coerceIn(capabilities.minEvSteps, capabilities.maxEvSteps)
+        this.evCompensation = evCompensation
+        evCompSteps = capabilities.evToSteps(evCompensation)
         if (mode == ExposureMode.MANUAL) {
             aeLocked = false
         } else {
@@ -199,8 +205,9 @@ class Camera2Controller(
     }
 
     fun setEvCompensation(ev: Float) {
+        evCompensation = ev
         evCompSteps = capabilities.evToSteps(ev)
-        smoothedMeteredProduct = 0.0 // Reset smoothing immediately so EV dial feels instantaneous
+        smoothedMeteredProduct = 0.0 // Reset smoothing immediately so EV slider feels instantaneous
         if (exposureMode == ExposureMode.AUTO) {
             backgroundHandler?.post { updateRepeatingPreview() }
         }
@@ -296,6 +303,8 @@ class Camera2Controller(
                 digitalZoomRatio = if (useRaw) currentInternalZoom.coerceAtLeast(1.0f) else 1.0f,
                 equivalent35mm = currentEquivalent35mm,
                 aperture = lensAperture,
+                evCompensation = evCompensation,
+                isManualExposure = exposureMode == ExposureMode.MANUAL,
                 onRawReady = onRawReady,
                 onJpegReady = onJpegReady,
                 onFailure = onFailure
@@ -645,6 +654,7 @@ class Camera2Controller(
             val caps = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: IntArray(0)
             val streamMap = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             capabilities = extractCapabilities(chars, caps)
+            evCompSteps = capabilities.evToSteps(evCompensation)
             onCapabilitiesReady(capabilities, useRawAtCurrentZoom)
 
             val previewSizes = streamMap?.getOutputSizes(SurfaceTexture::class.java) ?: emptyArray()
@@ -816,7 +826,9 @@ class Camera2Controller(
                 iso = iso,
                 shutterNs = shutterNs,
                 equivalent35mm = pending.equivalent35mm,
-                aperture = aperture
+                aperture = aperture,
+                evCompensation = pending.evCompensation,
+                isManualExposure = pending.isManualExposure
             )
             pending.onRawReady(payload)
         } else {
@@ -869,7 +881,9 @@ class Camera2Controller(
         iso: Int,
         shutterNs: Long,
         equivalent35mm: Int,
-        aperture: Float
+        aperture: Float,
+        evCompensation: Float,
+        isManualExposure: Boolean
     ): RawCapturePayload {
         val cfa = chars.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)
             ?: CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_RGGB
@@ -950,7 +964,9 @@ class Camera2Controller(
             iso = iso,
             shutterNs = shutterNs,
             equivalent35mm = equivalent35mm,
-            aperture = aperture
+            aperture = aperture,
+            evCompensation = evCompensation,
+            isManualExposure = isManualExposure
         )
     }
 

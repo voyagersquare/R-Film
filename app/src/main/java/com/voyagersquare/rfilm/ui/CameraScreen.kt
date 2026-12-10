@@ -1038,6 +1038,19 @@ private fun EvCompensationDial(
     accent: Color,
     onEvChange: (Float) -> Unit
 ) {
+    val stops = AnalogStops.EV_COMP_STOPS
+    val latestOnEvChange by rememberUpdatedState(onEvChange)
+    val latestCurrentEv by rememberUpdatedState(currentEv)
+    var trackWidthPx by remember { mutableStateOf(0f) }
+    var isDragging by remember { mutableStateOf(false) }
+    val density = LocalDensity.current
+    val edgeInsetPx = with(density) { 16.dp.toPx() }
+
+    val activeIndex = remember(currentEv) {
+        stops.indices.minByOrNull { abs(stops[it] - currentEv) } ?: (stops.size / 2)
+    }
+    val activeFraction = activeIndex.toFloat() / stops.lastIndex.coerceAtLeast(1).toFloat()
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -1066,54 +1079,151 @@ private fun EvCompensationDial(
             )
         }
 
-        Row(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(42.dp)
-                .background(RFilmColors.ControlDeck, RoundedCornerShape(4.dp))
-                .border(0.5.dp, RFilmColors.Hairline, RoundedCornerShape(4.dp))
-                .padding(horizontal = 4.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            AnalogStops.EV_COMP_STOPS.forEach { stop ->
-                val isSelected = abs(stop - currentEv) < 0.16f
-                val isMajor = abs(stop - stop.roundToInt().toFloat()) < 0.05f
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .clickable { onEvChange(stop) },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .width(if (isSelected) 2.5.dp else if (isMajor) 1.5.dp else 1.dp)
-                            .height(if (isSelected) 16.dp else if (isMajor) 11.dp else 7.dp)
-                            .background(
-                                when {
-                                    isSelected -> accent
-                                    isMajor -> RFilmColors.SilverCream.copy(alpha = 0.75f)
-                                    else -> RFilmColors.MutedAluminum.copy(alpha = 0.5f)
-                                }
-                            )
-                    )
-                    if (isMajor) {
-                        Spacer(modifier = Modifier.height(2.dp))
-                        val label = when {
-                            stop > 0.1f -> "+${stop.roundToInt()}"
-                            stop < -0.1f -> "${stop.roundToInt()}"
-                            else -> "0"
-                        }
-                        Text(
-                            text = label,
-                            color = if (isSelected) accent else RFilmColors.MutedAluminum,
-                            fontSize = 9.sp,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
-                        )
+                .height(48.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .background(RFilmColors.ControlDeck)
+                .border(
+                    width = if (isDragging) 1.dp else 0.5.dp,
+                    color = if (isDragging) accent.copy(alpha = 0.85f) else RFilmColors.Hairline,
+                    shape = RoundedCornerShape(4.dp)
+                )
+                .onSizeChanged { trackWidthPx = it.width.toFloat() }
+                .pointerInput(stops) {
+                    fun resolveStopForX(x: Float): Float {
+                        val width = trackWidthPx.coerceAtLeast(1f)
+                        val usable = (width - edgeInsetPx * 2f).coerceAtLeast(1f)
+                        val frac = ((x - edgeInsetPx) / usable).coerceIn(0f, 1f)
+                        val idx = (frac * stops.lastIndex).roundToInt().coerceIn(0, stops.lastIndex)
+                        return stops[idx]
                     }
+
+                    awaitEachGesture {
+                        val firstDown = awaitFirstDown(requireUnconsumed = false)
+                        isDragging = true
+                        var lastEmitted = latestCurrentEv
+                        val downStop = resolveStopForX(firstDown.position.x)
+                        if (abs(downStop - lastEmitted) > 0.01f) {
+                            lastEmitted = downStop
+                            latestOnEvChange(downStop)
+                        }
+                        firstDown.consume()
+
+                        try {
+                            do {
+                                val event = awaitPointerEvent()
+                                val primary = event.changes.firstOrNull { it.pressed }
+                                if (primary != null) {
+                                    val draggedStop = resolveStopForX(primary.position.x)
+                                    if (abs(draggedStop - lastEmitted) > 0.01f) {
+                                        lastEmitted = draggedStop
+                                        latestOnEvChange(draggedStop)
+                                    }
+                                    event.changes.forEach { it.consume() }
+                                }
+                            } while (event.changes.any { it.pressed })
+                        } finally {
+                            isDragging = false
+                        }
+                    }
+                }
+        ) {
+            // Analog track rail, 0-to-EV accent bar & tactile sliding thumb
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val leftX = edgeInsetPx
+                val rightX = (size.width - edgeInsetPx).coerceAtLeast(leftX + 1f)
+                val centerX = (leftX + rightX) * 0.5f
+                val thumbX = leftX + (rightX - leftX) * activeFraction
+                val railY = size.height * 0.36f
+
+                // Subtle base scale rail
+                drawLine(
+                    color = RFilmColors.Hairline,
+                    start = Offset(leftX, railY),
+                    end = Offset(rightX, railY),
+                    strokeWidth = 2.dp.toPx()
+                )
+
+                // Active EV fill from 0 to current thumb position
+                if (abs(thumbX - centerX) > 1f) {
+                    drawLine(
+                        color = accent.copy(alpha = 0.85f),
+                        start = Offset(centerX, railY),
+                        end = Offset(thumbX, railY),
+                        strokeWidth = 3.dp.toPx()
+                    )
+                }
+
+                // Tick marks for all 13 stops (1/3 EV detents)
+                stops.forEachIndexed { idx, stop ->
+                    val frac = idx.toFloat() / stops.lastIndex.coerceAtLeast(1).toFloat()
+                    val x = leftX + (rightX - leftX) * frac
+                    val isMajor = abs(stop - stop.roundToInt().toFloat()) < 0.05f
+                    val isSelected = idx == activeIndex
+                    val tickHalf = when {
+                        isSelected -> 8.dp.toPx()
+                        isMajor -> 5.5.dp.toPx()
+                        else -> 3.5.dp.toPx()
+                    }
+                    val tickColor = when {
+                        isSelected -> accent
+                        isMajor -> RFilmColors.SilverCream.copy(alpha = 0.78f)
+                        else -> RFilmColors.MutedAluminum.copy(alpha = 0.48f)
+                    }
+                    drawLine(
+                        color = tickColor,
+                        start = Offset(x, railY - tickHalf),
+                        end = Offset(x, railY + tickHalf),
+                        strokeWidth = if (isSelected) 2.5.dp.toPx() else if (isMajor) 1.5.dp.toPx() else 1.dp.toPx()
+                    )
+                }
+
+                // Sliding knurled analog thumb handle
+                val thumbRadius = if (isDragging) 9.dp.toPx() else 7.5.dp.toPx()
+                drawCircle(
+                    color = RFilmColors.Obsidian,
+                    radius = thumbRadius,
+                    center = Offset(thumbX, railY)
+                )
+                drawCircle(
+                    color = accent,
+                    radius = thumbRadius,
+                    center = Offset(thumbX, railY),
+                    style = Stroke(width = 2.dp.toPx())
+                )
+                drawCircle(
+                    color = accent,
+                    radius = 2.5.dp.toPx(),
+                    center = Offset(thumbX, railY)
+                )
+            }
+
+            // Major EV stop labels (-2, -1, 0, +1, +2) neatly aligned under the rail
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                listOf(-2, -1, 0, 1, 2).forEach { major ->
+                    val isSelected = abs(currentEv - major.toFloat()) < 0.16f
+                    val label = when {
+                        major > 0 -> "+$major"
+                        else -> "$major"
+                    }
+                    Text(
+                        text = label,
+                        color = if (isSelected) accent else RFilmColors.MutedAluminum,
+                        fontSize = 9.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.width(22.dp)
+                    )
                 }
             }
         }

@@ -258,7 +258,7 @@ class MainActivity : ComponentActivity() {
         controller.setExposureMode(
             mode = uiState.exposureMode,
             shutterNs = uiState.manualShutterNs,
-            evSteps = uiState.capabilities.evToSteps(uiState.evCompensation)
+            evCompensation = uiState.evCompensation
         )
     }
 
@@ -339,14 +339,14 @@ class MainActivity : ComponentActivity() {
             cameraController?.setExposureMode(
                 mode = ExposureMode.MANUAL,
                 shutterNs = snappedShutter,
-                evSteps = 0
+                evCompensation = 0f
             )
         } else {
             uiState = uiState.copy(exposureMode = ExposureMode.AUTO)
             cameraController?.setExposureMode(
                 mode = ExposureMode.AUTO,
                 shutterNs = uiState.manualShutterNs,
-                evSteps = uiState.capabilities.evToSteps(uiState.evCompensation)
+                evCompensation = uiState.evCompensation
             )
         }
     }
