@@ -97,6 +97,9 @@ data class FilmProfile(
     fun ratedAtIso(ratedIso: Int): FilmProfile {
         if (minIso >= maxIso) return this
         val clampedIso = ratedIso.coerceIn(minIso, maxIso)
+        if (id == LomographyRedscaleXR.ID) {
+            return LomographyRedscaleXR.profileForIso(clampedIso)
+        }
         val grainScale = when {
             clampedIso <= 100 -> 0.84f
             clampedIso >= 400 -> 1.18f

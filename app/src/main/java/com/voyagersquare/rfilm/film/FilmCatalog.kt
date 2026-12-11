@@ -12,7 +12,9 @@ object FilmCatalog {
         KodakEktar100.Profile,
         AgfaVista200.Profile,
         AdoxColorMission200.Profile,
-        HarmanPhoenixII200.Profile
+        HarmanPhoenixII200.Profile,
+        KodakColorPlus200.Profile,
+        LomographyRedscaleXR.Profile
     )
 
     fun byId(id: String?): FilmProfile {
