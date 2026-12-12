@@ -266,15 +266,18 @@ object ZoomResolver {
         val actualGlobal = chosenLens.opticalZoomFactor * internalRatio
         val eq35 = (mainEq * actualGlobal).roundToInt().coerceAtLeast(12)
 
-        // RAW_SENSOR is safe when:
+        // RAW_SENSOR is ideal when:
         // - The lens supports RAW, AND
-        // - If it's a logical multi-camera that spans < 1.0x or >= 5.0x internally, we only use RAW
-        //   while on the primary physical lens (1.0x .. 4.6x) so the HAL doesn't switch physical sensors
-        //   away from the RAW stream. Standalone physical lenses always match their own RAW sensor!
+        // - We are shooting at native optical 1.0x on this physical lens (internalRatio <= 1.12f).
+        //   Beyond 1.12x (e.g. 35mm / 1.52x or 50mm / 2.17x on Xiaomi 17T Pro's 50MP 4-in-1 sensor),
+        //   cropping a binned 12MP RAW frame shrinks resolution down to ~4.5MP / ~2.4MP, whereas
+        //   the hardware ISP JPEG stream leverages 50MP In-Sensor Zoom (ISZ) to deliver full ~12MP!
+        // - On logical multi-cameras, also avoid RAW below 0.98x or >= 4.6x where HAL switches sensors.
+        val isDigitalInSensorZoom = internalRatio > 1.12f
         val isLogicalCrossLensSwitch = chosenLens.isLogicalMultiCamera &&
             (internalRatio < 0.98f || (internalRatio >= 4.6f && chosenLens.opticalZoomFactor == 1.0f))
 
-        val useRaw = chosenLens.supportsRaw && !isLogicalCrossLensSwitch
+        val useRaw = chosenLens.supportsRaw && !isDigitalInSensorZoom && !isLogicalCrossLensSwitch
 
         return ResolvedZoomTarget(
             lens = chosenLens,

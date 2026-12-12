@@ -12,6 +12,7 @@ import android.opengl.EGLDisplay
 import android.opengl.EGLSurface
 import android.opengl.GLES30
 import android.opengl.GLUtils
+import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Log
@@ -504,6 +505,7 @@ class StillPhotoProcessor(private val context: Context) {
             val exifDate = SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).format(Date())
             exif.setAttribute(ExifInterface.TAG_DATETIME, exifDate)
             exif.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, exifDate)
+            exif.setAttribute(ExifInterface.TAG_DATETIME_DIGITIZED, exifDate)
             exif.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
             if (iso > 0) {
                 exif.setAttribute(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, iso.toString())
@@ -517,12 +519,17 @@ class StillPhotoProcessor(private val context: Context) {
             if (aperture > 0f) {
                 exif.setAttribute(ExifInterface.TAG_F_NUMBER, String.format(Locale.US, "%.2f", aperture))
             }
-            val sourceTag = if (fromRaw) "RAW16" else "STD"
-            exif.setAttribute(
-                ExifInterface.TAG_IMAGE_DESCRIPTION,
-                "${profile.displayName} ${equivalent35mm}mm (R-Film $sourceTag)"
+            val filmTags = FilmExifMetadata.buildFilmTags(
+                profile = profile,
+                equivalent35mm = equivalent35mm,
+                aperture = aperture,
+                fromRaw = fromRaw,
+                deviceManufacturer = Build.MANUFACTURER.orEmpty(),
+                deviceModel = Build.MODEL.orEmpty()
             )
-            exif.setAttribute(ExifInterface.TAG_SOFTWARE, "R-Film Android")
+            for ((tag, value) in filmTags) {
+                exif.setAttribute(tag, value)
+            }
             exif.saveAttributes()
 
             val contentValues = ContentValues().apply {
