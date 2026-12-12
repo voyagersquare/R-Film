@@ -100,6 +100,9 @@ data class FilmProfile(
         if (id == LomographyRedscaleXR.ID) {
             return LomographyRedscaleXR.profileForIso(clampedIso)
         }
+        if (id == KonoRekorder100_200.ID) {
+            return KonoRekorder100_200.profileForIso(clampedIso)
+        }
         val grainScale = when {
             clampedIso <= 100 -> 0.84f
             clampedIso >= 400 -> 1.18f

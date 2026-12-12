@@ -15,7 +15,8 @@ object FilmCatalog {
         HarmanPhoenixII200.Profile,
         KodakColorPlus200.Profile,
         LomographyRedscaleXR.Profile,
-        LomographyPeacockXPro200.Profile
+        LomographyPeacockXPro200.Profile,
+        KonoRekorder100_200.Profile
     )
 
     fun byId(id: String?): FilmProfile {

@@ -424,9 +424,13 @@ class StillPhotoProcessor(private val context: Context) {
         }
 
         pixelBuffer.position(0)
-        return Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888).apply {
+        val bitmap = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888).apply {
             copyPixelsFromBuffer(pixelBuffer)
         }
+        if (profile.id == com.voyagersquare.rfilm.film.KonoRekorder100_200.ID) {
+            KonoRekorderImprint.applyRandomImprint(bitmap)
+        }
+        return bitmap
     }
 
     private fun attachFloatFbo(
