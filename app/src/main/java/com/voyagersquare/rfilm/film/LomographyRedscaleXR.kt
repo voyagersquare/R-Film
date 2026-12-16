@@ -20,24 +20,24 @@ object LomographyRedscaleXR {
     const val ID = "lomography_redscale_xr"
 
     private val REDSCALE_ISO200_MATRIX = floatArrayOf(
-        0.90f, 0.42f, 0.14f,
-        0.38f, 0.34f, 0.08f,
-        0.07f, 0.08f, 0.13f
+        0.98f, 0.42f, 0.18f,
+        0.19f, 0.19f, 0.05f,
+        0.04f, 0.05f, 0.09f
     )
 
     private val REDSCALE_ISO100_MATRIX = floatArrayOf(
-        0.84f, 0.36f, 0.12f,
-        0.34f, 0.48f, 0.14f,
-        0.08f, 0.14f, 0.30f
+        0.92f, 0.38f, 0.16f,
+        0.24f, 0.26f, 0.07f,
+        0.05f, 0.07f, 0.15f
     )
 
     private val REDSCALE_ISO50_MATRIX = floatArrayOf(
-        0.78f, 0.28f, 0.06f,
-        0.24f, 0.56f, 0.26f,
-        0.04f, 0.22f, 0.68f
+        0.86f, 0.34f, 0.12f,
+        0.25f, 0.40f, 0.17f,
+        0.04f, 0.16f, 0.46f
     )
 
-    /** Default balanced golden-amber rating (ISO 100; user can switch live between ISO 50, 100, 200). */
+    /** Default blazing scarlet-crimson rating (ISO 100; user can switch live between ISO 50, 100, 200). */
     val Profile = FilmProfile(
         id = ID,
         code = "REDSCALE",
@@ -49,46 +49,46 @@ object LomographyRedscaleXR {
         maxIso = 200,
         isColor = true,
         accentColorArgb = 0xFFE63E26, // Molten Redscale crimson-vermilion badge
-        // Balanced golden-amber Redscale XR at ISO 100
+        // Blazing crimson-scarlet Redscale XR at ISO 100 (calibrated to real sunset-red beach/dune scan)
         exposureScale = 1.12f,
-        toeStrength = 0.22f,
-        contrast = 1.36f,
+        toeStrength = 0.24f,
+        contrast = 1.38f,
         pivot = 0.45f,
-        shoulderRollOff = 0.23f,
-        blackFloor = 0.015f,
-        whitePoint = 0.992f,
+        shoulderRollOff = 0.24f,
+        blackFloor = 0.014f,
+        whitePoint = 0.990f,
         // Organic medium 35mm grain (adapts finer at ISO 50, grittier/coarser at ISO 200)
         grainStrength = 0.118f,
         grainClumpMix = 0.32f,
         grainDensityCells = 865.0f,
         colorGrainChroma = 0.26f,
-        // Base-side light scatter creates pronounced warm amber-orange halation
+        // Base-side light scatter creates pronounced blazing scarlet-orange halation
         acutance = 0.20f,
-        bloomStrength = 0.26f,
-        bloomThreshold = 0.74f,
+        bloomStrength = 0.28f,
+        bloomThreshold = 0.72f,
         halationTintR = 1.00f,
-        halationTintG = 0.62f,
-        halationTintB = 0.16f,
+        halationTintG = 0.36f,
+        halationTintB = 0.08f,
         vignetteStrength = 0.23f,
-        // Reverse-rolled red -> green -> blue layer attenuation at ISO 100
+        // Strong reverse-rolled red-layer dominance with suppressed green & blue at ISO 100
         colorMatrix = REDSCALE_ISO100_MATRIX,
-        channelGammaR = 0.95f,
-        channelGammaG = 1.02f,
-        channelGammaB = 1.18f,
-        saturation = 1.15f,
-        warmYellowShift = 0.22f,
-        cyanSkyBias = 0.08f,
-        // Deep mahogany-rust shadows & warm amber midtones
-        shadowTintR = 0.024f,
-        shadowTintG = 0.020f,
-        shadowTintB = 0.016f,
-        midtoneTintR = 0.018f,
-        midtoneTintG = 0.005f,
-        midtoneTintB = -0.014f,
-        // Glowing golden-amber highlights
-        paperTintR = 1.025f,
-        paperTintG = 0.970f,
-        paperTintB = 0.740f
+        channelGammaR = 0.92f,
+        channelGammaG = 1.24f,
+        channelGammaB = 1.32f,
+        saturation = 1.16f,
+        warmYellowShift = 0.24f,
+        cyanSkyBias = 0.04f,
+        // Deep garnet-crimson shadows & rich scarlet midtones
+        shadowTintR = 0.048f,
+        shadowTintG = 0.012f,
+        shadowTintB = 0.036f,
+        midtoneTintR = 0.036f,
+        midtoneTintG = -0.014f,
+        midtoneTintB = 0.055f,
+        // Fiery molten vermilion-orange highlights (never washed pale yellow)
+        paperTintR = 0.995f,
+        paperTintG = 0.770f,
+        paperTintB = 0.240f
     )
 
     /**
@@ -100,48 +100,48 @@ object LomographyRedscaleXR {
         return when {
             clamped <= 50 -> Profile.copy(
                 nominalIso = 50,
-                exposureScale = 1.18f,
+                exposureScale = 1.16f,
                 toeStrength = 0.18f,
-                contrast = 1.26f,
+                contrast = 1.28f,
                 pivot = 0.46f,
                 shoulderRollOff = 0.29f,
-                blackFloor = 0.018f,
+                blackFloor = 0.016f,
                 whitePoint = 0.994f,
                 // Finer, cleaner grain & open highlight/shadow detail at ISO 50
                 grainStrength = 0.096f,
                 grainClumpMix = 0.25f,
                 grainDensityCells = 1010.0f,
                 colorGrainChroma = 0.20f,
-                bloomStrength = 0.18f,
-                bloomThreshold = 0.77f,
+                bloomStrength = 0.20f,
+                bloomThreshold = 0.76f,
                 halationTintR = 1.00f,
-                halationTintG = 0.80f,
-                halationTintB = 0.36f,
-                // Light breaks through to green & blue layers: cool turquoise-teal shadows & dusty blue skies
+                halationTintG = 0.56f,
+                halationTintB = 0.22f,
+                // Overexposed warm fiery red-orange with cool teal-blue breakthrough in deep shadows
                 colorMatrix = REDSCALE_ISO50_MATRIX,
-                channelGammaR = 1.00f,
-                channelGammaG = 0.98f,
-                channelGammaB = 1.02f,
-                saturation = 1.10f,
-                warmYellowShift = 0.14f,
-                cyanSkyBias = 0.26f,
-                shadowTintR = -0.014f,
-                shadowTintG = 0.078f,
-                shadowTintB = 0.102f,
-                midtoneTintR = 0.012f,
-                midtoneTintG = 0.004f,
-                midtoneTintB = -0.006f,
-                paperTintR = 1.020f,
-                paperTintG = 0.965f,
-                paperTintB = 0.800f
+                channelGammaR = 0.95f,
+                channelGammaG = 1.08f,
+                channelGammaB = 1.14f,
+                saturation = 1.12f,
+                warmYellowShift = 0.20f,
+                cyanSkyBias = 0.22f,
+                shadowTintR = -0.010f,
+                shadowTintG = 0.058f,
+                shadowTintB = 0.078f,
+                midtoneTintR = 0.026f,
+                midtoneTintG = -0.006f,
+                midtoneTintB = 0.004f,
+                paperTintR = 1.010f,
+                paperTintG = 0.860f,
+                paperTintB = 0.500f
             )
             clamped >= 200 -> Profile.copy(
                 nominalIso = 200,
-                exposureScale = 1.08f,
+                exposureScale = 1.10f,
                 toeStrength = 0.27f,
-                contrast = 1.45f,
+                contrast = 1.46f,
                 pivot = 0.45f,
-                shoulderRollOff = 0.19f,
+                shoulderRollOff = 0.20f,
                 blackFloor = 0.012f,
                 whitePoint = 0.992f,
                 // Heavier, coarser, grittier 35mm grain at ISO 200
@@ -149,28 +149,28 @@ object LomographyRedscaleXR {
                 grainClumpMix = 0.40f,
                 grainDensityCells = 735.0f,
                 colorGrainChroma = 0.34f,
-                bloomStrength = 0.34f,
-                bloomThreshold = 0.71f,
+                bloomStrength = 0.35f,
+                bloomThreshold = 0.70f,
                 halationTintR = 1.00f,
-                halationTintG = 0.42f,
-                halationTintB = 0.08f,
-                // Intense fiery crimson & molten vermilion-orange (red-layer dominated)
+                halationTintG = 0.22f,
+                halationTintB = 0.05f,
+                // Intense blazing blood-crimson & Martian scarlet (red-layer dominated)
                 colorMatrix = REDSCALE_ISO200_MATRIX,
-                channelGammaR = 0.92f,
-                channelGammaG = 1.12f,
-                channelGammaB = 1.32f,
-                saturation = 1.18f,
-                warmYellowShift = 0.24f,
+                channelGammaR = 0.88f,
+                channelGammaG = 1.34f,
+                channelGammaB = 1.44f,
+                saturation = 1.20f,
+                warmYellowShift = 0.28f,
                 cyanSkyBias = 0.00f,
-                shadowTintR = 0.044f,
+                shadowTintR = 0.062f,
                 shadowTintG = 0.010f,
-                shadowTintB = 0.008f,
-                midtoneTintR = 0.030f,
-                midtoneTintG = -0.004f,
-                midtoneTintB = -0.018f,
-                paperTintR = 1.030f,
-                paperTintG = 0.950f,
-                paperTintB = 0.640f
+                shadowTintB = 0.038f,
+                midtoneTintR = 0.048f,
+                midtoneTintG = -0.022f,
+                midtoneTintB = 0.058f,
+                paperTintR = 1.005f,
+                paperTintG = 0.670f,
+                paperTintB = 0.190f
             )
             else -> Profile.copy(nominalIso = 100)
         }

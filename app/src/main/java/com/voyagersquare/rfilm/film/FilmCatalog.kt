@@ -16,7 +16,9 @@ object FilmCatalog {
         KodakColorPlus200.Profile,
         LomographyRedscaleXR.Profile,
         LomographyPeacockXPro200.Profile,
-        KonoRekorder100_200.Profile
+        KonoRekorder100_200.Profile,
+        FujichromeVelvia50.Profile,
+        SantaColor100.Profile
     )
 
     fun byId(id: String?): FilmProfile {

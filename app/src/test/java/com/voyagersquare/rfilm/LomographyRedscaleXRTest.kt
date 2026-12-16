@@ -18,7 +18,7 @@ class LomographyRedscaleXRTest {
         assertTrue(profile.isColor)
         assertEquals(100, profile.nominalIso)
         assertEquals(listOf(50, 100, 200), profile.allowedIsoOptions())
-        assertEquals(12, FilmCatalog.all.size)
+        assertEquals(14, FilmCatalog.all.size)
     }
 
     @Test
@@ -56,5 +56,22 @@ class LomographyRedscaleXRTest {
         assertTrue(iso50.exposureScale > iso200.exposureScale)
         assertTrue(iso50.shoulderRollOff > iso200.shoulderRollOff)
         assertTrue(iso50.contrast < iso200.contrast)
+    }
+
+    @Test
+    fun redscaleIso100And200DeliverDeepScarletCrimsonWithoutYellowWashout() {
+        val iso100 = LomographyRedscaleXR.Profile.ratedAtIso(100)
+        val iso200 = LomographyRedscaleXR.Profile.ratedAtIso(200)
+
+        // Green & blue layers stay strongly suppressed so skies glow molten orange-red rather than pale yellow
+        assertTrue(iso100.paperTintG < 0.80f)
+        assertTrue(iso100.paperTintB < 0.28f)
+        assertTrue(iso200.paperTintG < iso100.paperTintG)
+        assertTrue(iso200.channelGammaG > 1.30f)
+        assertTrue(iso100.channelGammaG > 1.20f)
+        // Red row sum vastly exceeds green row sum on both ISO 100 & ISO 200
+        val rSum100 = iso100.colorMatrix[0] + iso100.colorMatrix[1] + iso100.colorMatrix[2]
+        val gSum100 = iso100.colorMatrix[3] + iso100.colorMatrix[4] + iso100.colorMatrix[5]
+        assertTrue("Expected R/G linear sensitivity ratio > 2.4, got ${rSum100 / gSum100}", rSum100 / gSum100 > 2.4f)
     }
 }
