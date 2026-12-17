@@ -20,7 +20,7 @@ class KodakColorPlus200Test {
         assertTrue(profile.isColor)
         assertEquals(200, profile.nominalIso)
         assertEquals(listOf(200), profile.allowedIsoOptions())
-        assertEquals(14, FilmCatalog.all.size)
+        assertEquals(15, FilmCatalog.all.size)
     }
 
     @Test

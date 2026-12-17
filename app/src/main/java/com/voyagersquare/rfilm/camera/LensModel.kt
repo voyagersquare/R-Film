@@ -41,6 +41,22 @@ data class ResolvedZoomTarget(
 
 object ZoomResolver {
     private const val FULL_FRAME_DIAGONAL_MM = 43.2666f
+    const val DEFAULT_STARTUP_FOCAL_35MM = 35
+
+    /**
+     * Returns the startup global zoom multiplier targeting the classic 35mm street focal length,
+     * clamped safely to the device's available lens/zoom range.
+     */
+    fun defaultStartupGlobalZoom(lenses: List<RearLensInfo>): Float {
+        if (lenses.isEmpty()) return 1.0f
+        val presets = buildFocalPresets(lenses)
+        val preset35 = presets.firstOrNull { it.equivalent35mm == DEFAULT_STARTUP_FOCAL_35MM }
+        if (preset35 != null) return preset35.globalZoom
+        val mainLens = lenses.firstOrNull { abs(it.opticalZoomFactor - 1.0f) < 0.05f } ?: lenses.first()
+        val mainEq = mainLens.equivalent35mm.coerceAtLeast(18).toFloat()
+        val (minZ, maxZ) = globalZoomBounds(lenses)
+        return (DEFAULT_STARTUP_FOCAL_35MM / mainEq).coerceIn(minZ, maxZ)
+    }
 
     /**
      * Computes 35mm full-frame equivalent focal length from physical lens focal length and sensor size.

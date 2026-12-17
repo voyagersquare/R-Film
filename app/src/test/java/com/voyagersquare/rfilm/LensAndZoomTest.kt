@@ -94,4 +94,29 @@ class LensAndZoomTest {
         assertFalse(ZoomResolver.resolveZoom(0.65f, logicalOnly).useRawForStill)
         assertFalse(ZoomResolver.resolveZoom(5.0f, logicalOnly).useRawForStill)
     }
+
+    @Test
+    fun appStartsAtClassic35mmFocalLengthOnBothTripleLensAndLogicalMultiCamera() {
+        val triple = ZoomResolver.normalizeRearLenses(
+            listOf(
+                RearLensInfo("0", 6.5f, 23, 1.0f, 1.0f, 10.0f, supportsRaw = true, isLogicalMultiCamera = false),
+                RearLensInfo("2", 2.03f, 15, 0.65f, 1.0f, 4.0f, supportsRaw = false, isLogicalMultiCamera = false),
+                RearLensInfo("3", 17.3f, 115, 5.0f, 1.0f, 10.0f, supportsRaw = true, isLogicalMultiCamera = false)
+            )
+        )
+        val startZoomTriple = ZoomResolver.defaultStartupGlobalZoom(triple)
+        val resolvedTriple = ZoomResolver.resolveZoom(startZoomTriple, triple)
+        assertEquals(35, resolvedTriple.equivalent35mm)
+        assertEquals("0", resolvedTriple.lens.cameraId)
+        assertFalse(resolvedTriple.useRawForStill) // Uses 50MP->12MP In-Sensor-Zoom at 35mm
+
+        val logicalOnly = ZoomResolver.normalizeRearLenses(
+            listOf(
+                RearLensInfo("0", 6.5f, 23, 1.0f, 0.65f, 120.0f, supportsRaw = true, isLogicalMultiCamera = true)
+            )
+        )
+        val startZoomLogical = ZoomResolver.defaultStartupGlobalZoom(logicalOnly)
+        val resolvedLogical = ZoomResolver.resolveZoom(startZoomLogical, logicalOnly)
+        assertEquals(35, resolvedLogical.equivalent35mm)
+    }
 }

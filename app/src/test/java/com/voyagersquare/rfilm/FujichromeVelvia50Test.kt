@@ -15,7 +15,7 @@ class FujichromeVelvia50Test {
 
     @Test
     fun velvia50IsRegisteredAsFixedIso50ColorReversalSlideStock() {
-        assertEquals(14, FilmCatalog.all.size)
+        assertEquals(15, FilmCatalog.all.size)
         assertEquals(velvia.id, FilmCatalog.byId(FujichromeVelvia50.ID).id)
         assertEquals("VELVIA 50", velvia.code)
         assertEquals("FUJICHROME VELVIA 50", velvia.displayName)

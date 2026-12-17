@@ -278,8 +278,8 @@ object TriXShaderSources {
             vec2 tang = vec2(-dir.y, dir.x);
 
             float baseBlur = 0.00105;
-            vec2 radStep = dir * (baseBlur + 0.00698 * edgeCurve) * invAspect;
-            vec2 tanStep = tang * (baseBlur + 0.00349 * edgeCurve) * invAspect;
+            vec2 radStep = dir * (baseBlur + 0.00419 * edgeCurve) * invAspect;
+            vec2 tanStep = tang * (baseBlur + 0.00209 * edgeCurve) * invAspect;
 
             vec3 c0 = sampleFrameLinearRgb(frameUv);
             vec3 r1 = sampleFrameLinearRgb(frameUv + radStep * 0.52);
@@ -291,7 +291,7 @@ object TriXShaderSources {
             vec3 d1 = sampleFrameLinearRgb(frameUv + (radStep * 0.65 + tanStep * 0.65));
             vec3 d2 = sampleFrameLinearRgb(frameUv - (radStep * 0.65 + tanStep * 0.65));
 
-            float centerW = mix(0.38, 0.16, edgeCurve);
+            float centerW = mix(0.38, 0.25, edgeCurve);
             float lobeSum = 1.0 - centerW;
             vec3 optical = c0 * centerW +
                 (r1 + r2) * (lobeSum * 0.175) +
@@ -300,7 +300,7 @@ object TriXShaderSources {
                 (d1 + d2) * (lobeSum * 0.085);
 
             if (uIsColor > 0.5 && edgeCurve > 0.04) {
-                vec2 caStep = dir * (0.0021 * edgeCurve) * invAspect;
+                vec2 caStep = dir * (0.00126 * edgeCurve) * invAspect;
                 float rShift = sampleFrameLinearRgb(frameUv + caStep).r;
                 float bShift = sampleFrameLinearRgb(frameUv - caStep).b;
                 float caMix = 0.55 * edgeCurve;
@@ -322,7 +322,7 @@ object TriXShaderSources {
             vec3 centerRgb = samplePlasticLensRgb(vFrameUv, edgeCurve);
             float vig = applyVignette(vFrameUv);
             vec2 invAspect = 1.0 / max(uOutputAspect, vec2(0.001));
-            float effAcutance = uAcutance * 0.42 * (1.0 - edgeCurve);
+            float effAcutance = uAcutance * 0.42 * (1.0 - 0.60 * edgeCurve);
             float effBloomStrength = uBloomStrength + 0.06;
             float effBloomThreshold = min(uBloomThreshold, 0.78);
 
@@ -542,8 +542,8 @@ object TriXShaderSources {
             vec2 tang = vec2(-dir.y, dir.x);
 
             float baseBlur = 0.00105;
-            float radMag = baseBlur + 0.00698 * edgeCurve;
-            float tanMag = baseBlur + 0.00349 * edgeCurve;
+            float radMag = baseBlur + 0.00419 * edgeCurve;
+            float tanMag = baseBlur + 0.00209 * edgeCurve;
             vec2 radStep = dir * radMag * invAspect;
             vec2 tanStep = tang * tanMag * invAspect;
 
@@ -561,7 +561,7 @@ object TriXShaderSources {
             vec3 d1 = sampleFrameLinearRgbLod(frameUv + (radStep * 0.65 + tanStep * 0.65), tapLod);
             vec3 d2 = sampleFrameLinearRgbLod(frameUv - (radStep * 0.65 + tanStep * 0.65), tapLod);
 
-            float centerW = mix(0.38, 0.16, edgeCurve);
+            float centerW = mix(0.38, 0.25, edgeCurve);
             float lobeSum = 1.0 - centerW;
             vec3 optical = c0 * centerW +
                 (r1 + r2) * (lobeSum * 0.175) +
@@ -570,7 +570,7 @@ object TriXShaderSources {
                 (d1 + d2) * (lobeSum * 0.085);
 
             if (uIsColor > 0.5 && edgeCurve > 0.04) {
-                vec2 caStep = dir * (0.0021 * edgeCurve) * invAspect;
+                vec2 caStep = dir * (0.00126 * edgeCurve) * invAspect;
                 float rShift = sampleFrameLinearRgbLod(frameUv + caStep, tapLod * 0.85).r;
                 float bShift = sampleFrameLinearRgbLod(frameUv - caStep, tapLod * 0.85).b;
                 float caMix = 0.55 * edgeCurve;
@@ -593,7 +593,7 @@ object TriXShaderSources {
             vec3 centerRgb = samplePlasticLensRgb(vFrameUv, edgeCurve, effectiveMinPx);
             float vig = applyVignette(vFrameUv);
             vec2 invAspect = 1.0 / max(uOutputAspect, vec2(0.001));
-            float effAcutance = uAcutance * 0.42 * (1.0 - edgeCurve);
+            float effAcutance = uAcutance * 0.42 * (1.0 - 0.60 * edgeCurve);
             float effBloomStrength = uBloomStrength + 0.06;
             float effBloomThreshold = min(uBloomThreshold, 0.78);
             float acLod = clamp(log2(max(effectiveMinPx * 0.0011, 1.0)), 0.0, 2.0);

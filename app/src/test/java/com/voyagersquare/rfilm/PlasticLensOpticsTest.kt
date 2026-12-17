@@ -18,10 +18,11 @@ class PlasticLensOpticsTest {
             "plasticLensRadiusNorm(",
             "samplePlasticLensRgb(",
             "0.00105", // gentle center spherical-aberration softness
-            "0.00698", // progressive radial coma/astigmatism toward edges & corners (-3%)
-            "0.00349", // tangential edge softening (-3%)
-            "0.0021",  // faint lateral chromatic aberration at outer edges
-            "0.42",    // softened center acutance tapering to 0 at corners
+            "0.00419", // progressive radial coma/astigmatism toward edges & corners (-40%)
+            "0.00209", // tangential edge softening (-40%)
+            "0.00126", // faint lateral chromatic aberration at outer edges (-40%)
+            "mix(0.38, 0.25, edgeCurve)", // preserved corner center-weight (-40% drop)
+            "0.42",    // softened center acutance
             "uBloomStrength + 0.06",
             "min(uBloomThreshold, 0.78)",
             "plasticVig"
@@ -71,6 +72,6 @@ class PlasticLensOpticsTest {
 
     @Test
     fun allElevenAnalogFilmsReceiveSharedPlasticOpticsAutomatically() {
-        assertEquals(14, FilmCatalog.all.size)
+        assertEquals(15, FilmCatalog.all.size)
     }
 }

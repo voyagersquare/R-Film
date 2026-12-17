@@ -17,7 +17,7 @@ class SantaColor100Test {
 
     @Test
     fun santacolor100IsRegisteredAsFixedIso100AerialColorNegative() {
-        assertEquals(14, FilmCatalog.all.size)
+        assertEquals(15, FilmCatalog.all.size)
         assertEquals(santa.id, FilmCatalog.byId(SantaColor100.ID).id)
         assertEquals("SANTA 100", santa.code)
         assertEquals("SANTACOLOR 100", santa.displayName)

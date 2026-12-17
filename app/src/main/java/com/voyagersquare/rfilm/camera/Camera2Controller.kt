@@ -80,8 +80,9 @@ class Camera2Controller(
     private var currentLens: RearLensInfo? = null
     private var currentInternalZoom: Float = 1.0f
     private var currentGlobalZoom: Float = 1.0f
-    private var currentEquivalent35mm: Int = 23
+    private var currentEquivalent35mm: Int = ZoomResolver.DEFAULT_STARTUP_FOCAL_35MM
     private var useRawAtCurrentZoom: Boolean = false
+    private var hasInitializedStartupZoom: Boolean = false
 
     private var characteristics: CameraCharacteristics? = null
     private var sensorOrientation: Int = 90
@@ -159,6 +160,10 @@ class Camera2Controller(
             if (rearLenses.isEmpty()) {
                 onError("Stražnja kamera nije pronađena")
                 return@post
+            }
+            if (!hasInitializedStartupZoom) {
+                currentGlobalZoom = ZoomResolver.defaultStartupGlobalZoom(rearLenses)
+                hasInitializedStartupZoom = true
             }
             val resolved = ZoomResolver.resolveZoom(currentGlobalZoom, rearLenses)
             applyResolvedTarget(resolved, forceReopen = true)
