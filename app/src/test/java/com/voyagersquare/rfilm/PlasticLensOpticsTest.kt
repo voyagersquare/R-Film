@@ -72,6 +72,6 @@ class PlasticLensOpticsTest {
 
     @Test
     fun allElevenAnalogFilmsReceiveSharedPlasticOpticsAutomatically() {
-        assertEquals(15, FilmCatalog.all.size)
+        assertEquals(16, FilmCatalog.all.size)
     }
 }
