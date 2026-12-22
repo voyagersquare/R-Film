@@ -61,7 +61,8 @@ data class JpegCapturePayload(
     val iso: Int,
     val shutterNs: Long,
     val equivalent35mm: Int = 23,
-    val aperture: Float = 0f
+    val aperture: Float = 0f,
+    val evFineGain: Float = 1.0f
 )
 
 data class SavedPhotoResult(
@@ -120,7 +121,7 @@ class StillPhotoProcessor(private val context: Context) {
 
         val bitmap = try {
             withOffscreenEgl {
-                renderBitmapThroughTriX(decoded, effectiveRot, profile, aspect)
+                renderBitmapThroughTriX(decoded, effectiveRot, profile, aspect, payload.evFineGain)
             }
         } finally {
             decoded.recycle()
@@ -281,7 +282,8 @@ class StillPhotoProcessor(private val context: Context) {
         sourceBitmap: Bitmap,
         rotationDegrees: Int,
         profile: FilmProfile,
-        aspect: FrameAspect
+        aspect: FrameAspect,
+        evFineGain: Float = 1.0f
     ): Bitmap {
         val srcTex = IntArray(1)
         GLES30.glGenTextures(1, srcTex, 0)
@@ -302,7 +304,8 @@ class StillPhotoProcessor(private val context: Context) {
                 digitalZoomRatio = 1.0f,
                 inputIsLinear = false,
                 profile = profile,
-                aspect = aspect
+                aspect = aspect,
+                exposureGainMultiplier = evFineGain
             )
         } finally {
             GLES30.glDeleteTextures(1, srcTex, 0)
@@ -317,7 +320,8 @@ class StillPhotoProcessor(private val context: Context) {
         digitalZoomRatio: Float,
         inputIsLinear: Boolean,
         profile: FilmProfile,
-        aspect: FrameAspect
+        aspect: FrameAspect,
+        exposureGainMultiplier: Float = 1.0f
     ): Bitmap {
         val normRot = ((rotationDegrees % 360) + 360) % 360
         val rotatedW = if (normRot == 90 || normRot == 270) srcH else srcW
@@ -408,7 +412,8 @@ class StillPhotoProcessor(private val context: Context) {
                 profile = profile,
                 grainSeed = uniqueGrainSeed,
                 outWidth = outW,
-                outHeight = outH
+                outHeight = outH,
+                exposureGainMultiplier = exposureGainMultiplier
             )
 
             drawFullscreenQuad()

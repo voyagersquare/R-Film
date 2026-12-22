@@ -2,12 +2,13 @@ package com.voyagersquare.rfilm.camera
 
 import kotlin.math.abs
 import kotlin.math.ln
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 enum class ExposureMode {
-    /** Analog Film-ISO Priority (Auto Shutter Speed using Center-Weighted metering + EV Comp). */
+    /** Analog Film-ISO Priority (Auto Shutter Speed using Full-Sensor 18% Gray metering + EV Comp). */
     AUTO,
-    /** Analog Full Manual (Fixed Film ISO + Manual Shutter Speed + Center-Weighted Light Meter). */
+    /** Analog Full Manual (Fixed Film ISO + Manual Shutter Speed + Full-Sensor 18% Gray Light Meter). */
     MANUAL
 }
 
@@ -16,6 +17,18 @@ enum class FrameAspect(val label: String, val ratioPortrait: Float, val ratioLan
     CLASSIC_35MM("3:2", 2f / 3f, 3f / 2f),
     /** Native smartphone sensor frame (3:4 in portrait, 4:3 in landscape). */
     SENSOR_4_3("4:3", 3f / 4f, 4f / 3f)
+}
+
+/**
+ * Result of splitting a gentle user EV target into the nearest Camera2 hardware AE step
+ * plus a tiny residual linear gain applied seamlessly in the GPU film shader.
+ */
+data class EvSplit(
+    val hardwareSteps: Int,
+    val residualEv: Float
+) {
+    val residualLinearGain: Float
+        get() = 2.0.pow(residualEv.toDouble()).toFloat()
 }
 
 data class CameraCapabilities(
@@ -36,6 +49,19 @@ data class CameraCapabilities(
         return (ev / evStepSize).roundToInt().coerceIn(minEvSteps, maxEvSteps)
     }
 
+    /**
+     * Converts the user's EV dial setting into a smooth, gentle exposure target
+     * (scaled by [AnalogStops.GENTLE_EV_SCALE] to compensate for steep analog S-curves & ISP
+     * tone mapping) and splits it into hardware AE steps + sub-step linear fine gain.
+     */
+    fun splitGentleEv(userEv: Float): EvSplit {
+        val targetEv = AnalogStops.effectiveExposureEv(userEv)
+        if (evStepSize <= 0f) return EvSplit(0, targetEv)
+        val hwSteps = (targetEv / evStepSize).roundToInt().coerceIn(minEvSteps, maxEvSteps)
+        val residual = targetEv - (hwSteps * evStepSize)
+        return EvSplit(hardwareSteps = hwSteps, residualEv = residual)
+    }
+
     fun stepsToEv(steps: Int): Float = steps * evStepSize
 }
 
@@ -50,6 +76,17 @@ data class LiveTelemetry(
 )
 
 object AnalogStops {
+    /**
+     * Gentle EV response factor: analog film S-curves (contrast 1.25–1.55) amplify sensor EV shifts
+     * in midtones, so scaling user EV by 0.60x makes every 0.2 EV click smooth, gradual, and
+     * visually faithful without abrupt brightening or darkening jumps.
+     */
+    const val GENTLE_EV_SCALE: Float = 0.60f
+
+    fun effectiveExposureEv(userEv: Float): Float {
+        return userEv.coerceIn(-2.0f, 2.0f) * GENTLE_EV_SCALE
+    }
+
     /**
      * Classic mechanical 35mm shutter speeds plus fast electronic shutter stops
      * (1/8000, 1/16000) needed for fixed ISO 200/400 on bright f/1.67 smartphone lenses.
@@ -72,14 +109,15 @@ object AnalogStops {
         1_000_000_000L  // 1"
     )
 
+    /** Fine 0.2 EV stops (-2.0 to +2.0) for smooth, gradual exposure compensation. */
     val EV_COMP_STOPS: List<Float> = listOf(
-        -2.0f, -1.67f, -1.33f, -1.0f, -0.67f, -0.33f,
+        -2.0f, -1.8f, -1.6f, -1.4f, -1.2f, -1.0f, -0.8f, -0.6f, -0.4f, -0.2f,
         0.0f,
-        0.33f, 0.67f, 1.0f, 1.33f, 1.67f, 2.0f
+        0.2f, 0.4f, 0.6f, 0.8f, 1.0f, 1.2f, 1.4f, 1.6f, 1.8f, 2.0f
     )
 
     /**
-     * Converts a Center-Weighted metered exposure product (ISO * shutterNs * postRawBoostFactor)
+     * Converts a Full-Sensor 18% Gray metered exposure product (ISO * shutterNs * postRawBoostFactor)
      * into a strictly film-locked (iso, shutterNs) pair:
      * - ISO is locked to the loaded film's nominal box speed (e.g. 400 for Tri-X, 200 for Phoenix)
      *   and NEVER exceeds filmMaxIso.

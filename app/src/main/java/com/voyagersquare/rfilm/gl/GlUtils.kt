@@ -71,7 +71,8 @@ object GlUtils {
         profile: FilmProfile,
         grainSeed: Float,
         outWidth: Int,
-        outHeight: Int
+        outHeight: Int,
+        exposureGainMultiplier: Float = 1.0f
     ) {
         val minDim = minOf(outWidth, outHeight).coerceAtLeast(1).toFloat()
         val aspectX = outWidth.toFloat() / minDim
@@ -79,7 +80,7 @@ object GlUtils {
 
         setUniform1f(program, "uIsColor", if (profile.isColor) 1.0f else 0.0f)
         setUniform3f(program, "uSpectralWeights", profile.spectralRed, profile.spectralGreen, profile.spectralBlue)
-        setUniform1f(program, "uExposureScale", profile.exposureScale)
+        setUniform1f(program, "uExposureScale", profile.exposureScale * exposureGainMultiplier.coerceIn(0.5f, 2.0f))
         setUniform1f(program, "uToeStrength", profile.toeStrength)
         setUniform1f(program, "uContrast", profile.contrast)
         setUniform1f(program, "uPivot", profile.pivot)

@@ -1,5 +1,6 @@
 package com.voyagersquare.rfilm.film
 
+import com.voyagersquare.rfilm.camera.AnalogStops
 import java.nio.ByteBuffer
 import kotlin.math.exp
 import kotlin.math.ln
@@ -8,18 +9,19 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /**
- * Center-Weighted (60/40 Leica M6 / Nikon FM2) 16-bit linear Bayer RAW exposure calibrator.
+ * Full-Sensor Average (18% Middle Gray / Zone V) 16-bit linear Bayer RAW exposure calibrator.
  *
  * Why this is needed on modern smartphone RAW sensors (e.g. Xiaomi 17T Pro Light Fusion 950):
  * - Smartphone camera AE intentionally underexposes linear RAW by ~0.5 to 1.2 EV (varying with
  *   scene dynamic range) so the ISP can apply dynamic range compression (DRC) and tone mapping
  *   to the YUV live viewfinder and JPEG output.
- * - Without baseline/center-weighted RAW calibration, linear RAW_SENSOR photos come out ~0.8-1.1 EV
+ * - Without baseline/full-sensor RAW calibration, linear RAW_SENSOR photos come out ~0.8-1.1 EV
  *   darker than the live viewfinder at EV 0.0 and vary inconsistently across lighting conditions.
  *
  * Behavior:
- * - In AUTO mode: measures classic 60/40 center-weighted log-luminance directly on the 16-bit
- *   linear Bayer pixels inside the active crop, aligns Zone V (18% linear) shifted by 2^evComp,
+ * - In AUTO mode: measures uniform full-sensor log-luminance across 100% of the active frame
+ *   (equal weight for every sample across the whole sensor), aligns the frame average to standard
+ *   photographic 18% middle gray (Zone V = 0.18 linear) shifted by the gentle EV compensation,
  *   and applies a highlight safety guard (96th percentile) + physical headroom bounds [0.70, 2.50].
  * - In MANUAL mode: applies a fixed DNG-style baseline gain (1.55x / +0.63 EV) without scene
  *   auto-leveling so manual shutter speed changes remain strictly linear and optical.
@@ -40,7 +42,7 @@ object RawExposureCalibrator {
     private const val SAMPLE_ROWS = 36
 
     data class MeteringStats(
-        val centerWeightedLogMean: Float,
+        val fullSensorLogMean: Float,
         val percentile96Linear: Float,
         val sampleCount: Int
     )
@@ -61,7 +63,7 @@ object RawExposureCalibrator {
         if (isManualExposure) {
             return MANUAL_RAW_BASELINE_GAIN
         }
-        val stats = measureCenterWeightedRaw(
+        val stats = measureFullSensorRaw(
             rawPixels = rawPixels,
             width = width,
             height = height,
@@ -76,17 +78,17 @@ object RawExposureCalibrator {
     }
 
     fun computeAutoGainFromStats(stats: MeteringStats, evCompensation: Float): Float {
-        if (stats.sampleCount <= 0 || stats.centerWeightedLogMean <= 0.0001f) {
+        if (stats.sampleCount <= 0 || stats.fullSensorLogMean <= 0.0001f) {
             return MANUAL_RAW_BASELINE_GAIN
         }
 
-        val clampedEv = evCompensation.coerceIn(-2.5f, 2.5f)
-        val targetLinear = TARGET_ZONE_V_LINEAR * 2.0.pow(clampedEv.toDouble()).toFloat()
-        val desiredGain = targetLinear / stats.centerWeightedLogMean.coerceAtLeast(0.012f)
+        val effectiveEv = AnalogStops.effectiveExposureEv(evCompensation)
+        val targetLinear = TARGET_ZONE_V_LINEAR * 2.0.pow(effectiveEv.toDouble()).toFloat()
+        val desiredGain = targetLinear / stats.fullSensorLogMean.coerceAtLeast(0.012f)
 
         // Highlight guard: protects sky/specular detail at EV <= 0 while still allowing intentional
-        // high-key brightening when the user slides EV into positive stops.
-        val highlightCeiling = 1.18f * 2.0.pow(max(0.0, clampedEv * 0.65)).toFloat()
+        // high-key brightening when the user slides EV into positive stops (e.g. snow/white wall).
+        val highlightCeiling = 1.18f * 2.0.pow(max(0.0, effectiveEv * 0.65)).toFloat()
         val maxSafeHighlightGain = if (stats.percentile96Linear > 0.05f) {
             (highlightCeiling / stats.percentile96Linear).coerceAtLeast(MIN_AUTO_GAIN)
         } else {
@@ -104,7 +106,7 @@ object RawExposureCalibrator {
         return guardedGain.coerceIn(MIN_AUTO_GAIN, MAX_AUTO_GAIN)
     }
 
-    fun measureCenterWeightedRaw(
+    fun measureFullSensorRaw(
         rawPixels: ByteBuffer,
         width: Int,
         height: Int,
@@ -189,13 +191,9 @@ object RawExposureCalibrator {
                     val lum = (r * wbR * 0.2126f + g * wbG * 0.7152f + b * wbB * 0.0722f)
                         .coerceAtLeast(0.0f)
 
-                    // Classic Leica M6 / Nikon FM2 60/40 Center-Weighted sensitivity circle
-                    val dx = (u - 0.5f) * 2.0f
-                    val r2 = dx * dx + dy * dy
-                    val weight = if (r2 <= 0.22f) 3.4 else 1.0
-
-                    weightedLogSum += weight * ln(max(lum.toDouble(), 0.0025))
-                    weightTotal += weight
+                    // Uniform full-sensor averaging (every zone across 100% of frame weighted equally)
+                    weightedLogSum += ln(max(lum.toDouble(), 0.0025))
+                    weightTotal += 1.0
                     samples[count++] = lum
                 }
             }
@@ -211,7 +209,7 @@ object RawExposureCalibrator {
         samples.sort(0, count)
         val p96Index = ((count - 1) * 0.96f).roundToInt().coerceIn(0, count - 1)
         return MeteringStats(
-            centerWeightedLogMean = logMean,
+            fullSensorLogMean = logMean,
             percentile96Linear = samples[p96Index],
             sampleCount = count
         )

@@ -88,7 +88,7 @@ class Camera2Controller(
     private var sensorOrientation: Int = 90
     private var oisSupported: Boolean = false
     private var lensAperture: Float = 0f
-    private var centerWeightedAeRegions: Array<MeteringRectangle>? = null
+    private var fullSensorAeRegions: Array<MeteringRectangle>? = null
     private var capabilities: CameraCapabilities = CameraCapabilities()
 
     private var cameraDevice: CameraDevice? = null
@@ -111,6 +111,9 @@ class Camera2Controller(
 
     @Volatile
     private var evCompSteps: Int = 0
+
+    @Volatile
+    private var evFineGain: Float = 1.0f
 
     @Volatile
     private var aeLocked: Boolean = false
@@ -137,6 +140,7 @@ class Camera2Controller(
         val equivalent35mm: Int,
         val aperture: Float,
         val evCompensation: Float,
+        val evFineGain: Float,
         val isManualExposure: Boolean,
         val onRawReady: (RawCapturePayload) -> Unit,
         val onJpegReady: (JpegCapturePayload) -> Unit,
@@ -200,7 +204,9 @@ class Camera2Controller(
         exposureMode = mode
         manualShutterNs = shutterNs.coerceIn(capabilities.exposureTimeRangeNs)
         this.evCompensation = evCompensation
-        evCompSteps = capabilities.evToSteps(evCompensation)
+        val split = capabilities.splitGentleEv(evCompensation)
+        evCompSteps = split.hardwareSteps
+        evFineGain = if (mode == ExposureMode.AUTO) split.residualLinearGain else 1.0f
         if (mode == ExposureMode.MANUAL) {
             aeLocked = false
         } else {
@@ -211,7 +217,9 @@ class Camera2Controller(
 
     fun setEvCompensation(ev: Float) {
         evCompensation = ev
-        evCompSteps = capabilities.evToSteps(ev)
+        val split = capabilities.splitGentleEv(ev)
+        evCompSteps = split.hardwareSteps
+        evFineGain = if (exposureMode == ExposureMode.AUTO) split.residualLinearGain else 1.0f
         smoothedMeteredProduct = 0.0 // Reset smoothing immediately so EV slider feels instantaneous
         if (exposureMode == ExposureMode.AUTO) {
             backgroundHandler?.post { updateRepeatingPreview() }
@@ -233,7 +241,7 @@ class Camera2Controller(
     }
 
     /**
-     * Classic analog tap-to-focus: sets AF region ONLY while keeping Center-Weighted AE untouched
+     * Classic analog tap-to-focus: sets AF region ONLY while keeping Full-Sensor 18% Gray AE untouched
      * so focusing on a dark shadow or bright facade never skews exposure unpredictably.
      */
     fun triggerFocusOnly(normalizedX: Float, normalizedY: Float) {
@@ -259,7 +267,7 @@ class Camera2Controller(
             try {
                 val afBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
                     addTarget(surface)
-                    applyExposureAndZoomSettings(this) // Preserves Center-Weighted AE!
+                    applyExposureAndZoomSettings(this) // Preserves Full-Sensor AE!
                     set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO)
                     if ((chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0) > 0) {
                         set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(afRegion))
@@ -309,6 +317,7 @@ class Camera2Controller(
                 equivalent35mm = currentEquivalent35mm,
                 aperture = lensAperture,
                 evCompensation = evCompensation,
+                evFineGain = if (exposureMode == ExposureMode.AUTO) evFineGain else 1.0f,
                 isManualExposure = exposureMode == ExposureMode.MANUAL,
                 onRawReady = onRawReady,
                 onJpegReady = onJpegReady,
@@ -322,9 +331,9 @@ class Camera2Controller(
                 activeCapture = pending
             }
 
-            if (capabilities.supportsManualExposure) {
-                // Compute deterministic film-ISO-locked exposure so consecutive shots are 100% consistent
-                // and ISO strictly respects the loaded film's speed (400 for Tri-X, 200 for Phoenix).
+            if (capabilities.supportsManualExposure && (exposureMode == ExposureMode.MANUAL || useRaw)) {
+                // Deterministic manual ISO/shutter for MANUAL mode and 16-bit RAW captures
+                // (RawExposureCalibrator aligns full-sensor linear RAW directly to 18% gray * 2^effectiveEv).
                 val (lockedIso, lockedShutterNs) = if (exposureMode == ExposureMode.MANUAL) {
                     filmNominalIso.coerceIn(capabilities.isoRange) to
                         manualShutterNs.coerceIn(capabilities.exposureTimeRangeNs)
@@ -366,7 +375,8 @@ class Camera2Controller(
                     )
                 }
             } else {
-                // Fallback for auxiliary lenses without MANUAL_SENSOR: use Center-Weighted AE with AE lock
+                // AUTO JPEG captures (35mm/50mm/15mm/115mm) keep the exact same Full-Sensor AE pipeline
+                // & ISP tone curve as the live viewfinder (locked on capture) so preview and photo match 1:1.
                 fireStillRequest(
                     session = session,
                     device = device,
@@ -473,7 +483,7 @@ class Camera2Controller(
                     set(CaptureRequest.SENSOR_SENSITIVITY, forcedManualIso)
                     set(CaptureRequest.SENSOR_EXPOSURE_TIME, forcedManualShutterNs)
                 } else {
-                    applyCenterWeightedAutoExposure(this, forceLock = true)
+                    applyFullSensorAutoExposure(this, forceLock = true)
                 }
 
                 if (useRaw) {
@@ -654,12 +664,14 @@ class Camera2Controller(
             val oisModes = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
             oisSupported = oisModes?.contains(CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON) == true
             lensAperture = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES)?.firstOrNull() ?: 0f
-            centerWeightedAeRegions = buildCenterWeightedAeRegions(chars)
+            fullSensorAeRegions = buildFullSensorAeRegions(chars)
 
             val caps = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: IntArray(0)
             val streamMap = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             capabilities = extractCapabilities(chars, caps)
-            evCompSteps = capabilities.evToSteps(evCompensation)
+            val split = capabilities.splitGentleEv(evCompensation)
+            evCompSteps = split.hardwareSteps
+            evFineGain = if (exposureMode == ExposureMode.AUTO) split.residualLinearGain else 1.0f
             onCapabilitiesReady(capabilities, useRawAtCurrentZoom)
 
             val previewSizes = streamMap?.getOutputSizes(SurfaceTexture::class.java) ?: emptyArray()
@@ -696,44 +708,15 @@ class Camera2Controller(
     }
 
     /**
-     * Constructs classic 60/40 Center-Weighted AE metering regions (Leica M6 / Nikon FM2 style).
-     * When the HAL supports >= 2 AE regions, combines a high-weight central 42% circle zone (850)
-     * with a low-weight full-frame surround (150); otherwise uses a centered 48% zone (900).
+     * Constructs uniform Full-Sensor 18% Gray AE metering covering 100% of the active sensor array
+     * (and automatically clipped to the visible frame when CONTROL_ZOOM_RATIO is active on Android 11+).
+     * Eliminates center-hotspot brightness jumps when panning across scenes.
      */
-    private fun buildCenterWeightedAeRegions(chars: CameraCharacteristics): Array<MeteringRectangle>? {
+    private fun buildFullSensorAeRegions(chars: CameraCharacteristics): Array<MeteringRectangle>? {
         val maxAe = chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE) ?: 0
         val active = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return null
         if (maxAe <= 0) return null
-
-        val w = active.width()
-        val h = active.height()
-        val cx = active.centerX()
-        val cy = active.centerY()
-
-        return if (maxAe >= 2) {
-            val halfW = (w * 0.21f).roundToInt().coerceAtLeast(32)
-            val halfH = (h * 0.21f).roundToInt().coerceAtLeast(32)
-            val centerRect = Rect(
-                (cx - halfW).coerceAtLeast(active.left),
-                (cy - halfH).coerceAtLeast(active.top),
-                (cx + halfW).coerceAtMost(active.right),
-                (cy + halfH).coerceAtMost(active.bottom)
-            )
-            arrayOf(
-                MeteringRectangle(centerRect, 850),
-                MeteringRectangle(active, 150)
-            )
-        } else {
-            val halfW = (w * 0.24f).roundToInt().coerceAtLeast(32)
-            val halfH = (h * 0.24f).roundToInt().coerceAtLeast(32)
-            val centerRect = Rect(
-                (cx - halfW).coerceAtLeast(active.left),
-                (cy - halfH).coerceAtLeast(active.top),
-                (cx + halfW).coerceAtMost(active.right),
-                (cy + halfH).coerceAtMost(active.bottom)
-            )
-            arrayOf(MeteringRectangle(centerRect, 900))
-        }
+        return arrayOf(MeteringRectangle(active, MeteringRectangle.METERING_WEIGHT_MAX))
     }
 
     private fun setupStillImageReaders(
@@ -845,7 +828,8 @@ class Camera2Controller(
                     iso = iso,
                     shutterNs = shutterNs,
                     equivalent35mm = pending.equivalent35mm,
-                    aperture = aperture
+                    aperture = aperture,
+                    evFineGain = pending.evFineGain
                 )
             )
         }
@@ -1082,11 +1066,11 @@ class Camera2Controller(
         }
     }
 
-    private fun applyCenterWeightedAutoExposure(builder: CaptureRequest.Builder, forceLock: Boolean) {
+    private fun applyFullSensorAutoExposure(builder: CaptureRequest.Builder, forceLock: Boolean) {
         builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
         builder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, evCompSteps)
         builder.set(CaptureRequest.CONTROL_AE_LOCK, forceLock || aeLocked)
-        centerWeightedAeRegions?.let { regions ->
+        fullSensorAeRegions?.let { regions ->
             builder.set(CaptureRequest.CONTROL_AE_REGIONS, regions)
         }
     }
@@ -1100,7 +1084,7 @@ class Camera2Controller(
             builder.set(CaptureRequest.SENSOR_SENSITIVITY, filmNominalIso.coerceIn(capabilities.isoRange))
             builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, manualShutterNs)
         } else {
-            applyCenterWeightedAutoExposure(builder, forceLock = false)
+            applyFullSensorAutoExposure(builder, forceLock = false)
         }
     }
 

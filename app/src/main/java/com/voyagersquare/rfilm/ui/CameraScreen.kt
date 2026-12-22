@@ -321,15 +321,18 @@ fun CameraScreen(
                             }
                         }
                 ) {
+                    val liveEvFineGain = if (uiState.exposureMode == ExposureMode.AUTO) {
+                        uiState.capabilities.splitGentleEv(uiState.evCompensation).residualLinearGain
+                    } else {
+                        1.0f
+                    }
                     LiveGlViewfinder(
                         filmProfile = uiState.filmProfile,
+                        evFineGain = liveEvFineGain,
                         onSurfaceTextureReady = onSurfaceTextureReady,
                         onRendererCreated = onRendererCreated,
                         modifier = Modifier.fillMaxSize()
                     )
-
-                    // Subtle analog Center-Weighted metering circle
-                    CenterWeightedMeterCircle(modifier = Modifier.fillMaxSize())
 
                     if (uiState.showGrid) {
                         RuleOfThirdsGrid(modifier = Modifier.fillMaxSize())
@@ -1689,6 +1692,7 @@ private fun RuleOfThirdsGrid(modifier: Modifier = Modifier) {
 @Composable
 private fun LiveGlViewfinder(
     filmProfile: FilmProfile,
+    evFineGain: Float,
     onSurfaceTextureReady: (SurfaceTexture) -> Unit,
     onRendererCreated: (PreviewRenderer) -> Unit,
     modifier: Modifier = Modifier
@@ -1697,8 +1701,9 @@ private fun LiveGlViewfinder(
     var glViewRef by remember { mutableStateOf<GLSurfaceView?>(null) }
     var rendererRef by remember { mutableStateOf<PreviewRenderer?>(null) }
 
-    LaunchedEffect(filmProfile) {
+    LaunchedEffect(filmProfile, evFineGain) {
         rendererRef?.filmProfile = filmProfile
+        rendererRef?.evFineGain = evFineGain
         glViewRef?.requestRender()
     }
 
@@ -1728,6 +1733,7 @@ private fun LiveGlViewfinder(
                     requestRender = { requestRender() }
                 ).apply {
                     this.filmProfile = filmProfile
+                    this.evFineGain = evFineGain
                 }
                 rendererRef = renderer
                 onRendererCreated(renderer)

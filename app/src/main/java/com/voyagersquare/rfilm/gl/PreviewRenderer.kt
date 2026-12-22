@@ -26,6 +26,9 @@ class PreviewRenderer(
     var filmProfile: FilmProfile = KodakTriX400.Profile
 
     @Volatile
+    var evFineGain: Float = 1.0f
+
+    @Volatile
     private var cameraUprightWidth: Int = 1080
 
     @Volatile
@@ -133,7 +136,8 @@ class PreviewRenderer(
             profile = filmProfile,
             grainSeed = grainSeed,
             outWidth = viewWidth,
-            outHeight = viewHeight
+            outHeight = viewHeight,
+            exposureGainMultiplier = evFineGain
         )
 
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
