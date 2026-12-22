@@ -103,6 +103,9 @@ data class FilmProfile(
         if (id == KonoRekorder100_200.ID) {
             return KonoRekorder100_200.profileForIso(clampedIso)
         }
+        if (id == JchStreetPan400.ID) {
+            return JchStreetPan400.profileForIso(clampedIso)
+        }
         val grainScale = when {
             clampedIso <= 100 -> 0.84f
             clampedIso >= 400 -> 1.18f

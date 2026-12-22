@@ -20,7 +20,9 @@ object FilmCatalog {
         FujichromeVelvia50.Profile,
         SantaColor100.Profile,
         KodakEktachromeE100VS.Profile,
-        KodakPortra800.Profile
+        KodakPortra800.Profile,
+        LuckyC200.Profile,
+        JchStreetPan400.Profile
     )
 
     fun byId(id: String?): FilmProfile {

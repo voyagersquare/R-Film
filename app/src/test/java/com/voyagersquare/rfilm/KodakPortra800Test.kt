@@ -19,7 +19,7 @@ class KodakPortra800Test {
 
     @Test
     fun portra800IsRegisteredAsFixedIso800ProfessionalColorNegative() {
-        assertEquals(16, FilmCatalog.all.size)
+        assertEquals(18, FilmCatalog.all.size)
         assertEquals(portra800.id, FilmCatalog.byId(KodakPortra800.ID).id)
         assertEquals("PORTRA 800", portra800.code)
         assertEquals("KODAK PORTRA 800", portra800.displayName)

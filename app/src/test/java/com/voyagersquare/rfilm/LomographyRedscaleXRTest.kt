@@ -18,7 +18,7 @@ class LomographyRedscaleXRTest {
         assertTrue(profile.isColor)
         assertEquals(100, profile.nominalIso)
         assertEquals(listOf(50, 100, 200), profile.allowedIsoOptions())
-        assertEquals(16, FilmCatalog.all.size)
+        assertEquals(18, FilmCatalog.all.size)
     }
 
     @Test

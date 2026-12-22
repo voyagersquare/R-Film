@@ -17,7 +17,7 @@ class KodakEktachromeE100VSTest {
 
     @Test
     fun e100vsIsRegisteredAsFixedIso100VividColorReversalSlideStock() {
-        assertEquals(16, FilmCatalog.all.size)
+        assertEquals(18, FilmCatalog.all.size)
         assertEquals(e100vs.id, FilmCatalog.byId(KodakEktachromeE100VS.ID).id)
         assertEquals("E100VS", e100vs.code)
         assertEquals("KODAK EKTACHROME E100VS", e100vs.displayName)
