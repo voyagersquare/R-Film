@@ -12,8 +12,8 @@ android {
         applicationId = "com.voyagersquare.rfilm"
         minSdk = 29
         targetSdk = 35
-        versionCode = 26
-        versionName = "0.22.0"
+        versionCode = 27
+        versionName = "0.22.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

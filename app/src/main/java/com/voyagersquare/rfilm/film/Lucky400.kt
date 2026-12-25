@@ -11,14 +11,15 @@ package com.voyagersquare.rfilm.film
  *      and reddish cast), higher contrast with tighter highlight latitude, and slight warm halation
  *    - Coarser, classic expressive consumer ISO 400–800 grain structure (clearly more tactile than
  *      Lucky C200 / Kodak ColorPlus 200, cleaner than ORWO NC400)
- * 2. Direct visual, histogram & 4x zoomed grain inspection of 31 real Lucky 400 reference photos
- *    (Caminito yellow/red walls, orange Mediterranean facades, bright red doors, sunflower fields,
- *    rusty red Chevy truck, misty forest, sunlit portraits, and petrol-cyan coastal skies):
+ * 2. Direct visual, histogram & 4x zoomed grain inspection of 41 real Lucky 400 reference photos
+ *    (31 Drive scans + 10 Badlands/Wall Drug/Dolomites screenshots):
  *    - YELLOWS & REDS: Vivid mustard-gold / sunflower yellows and fiery warm vermilion-terracotta
  *      reds paired with an unmistakable warm sunlit daylight glow
- *    - SHADOWS & CONTRAST: Punchy, rich contrast with deep warm chocolate-amber / earthy shadows
- *      (measured R > G > B across shadow zones, unlike Lucky C200's cooler green-teal shadows)
- *    - COOL TONES: Muted vintage petrol-cyan / turquoise skies and rich warm-earthy forest greens
+ *    - LIFTED COBALT-NAVY SHADOWS: Deep shadows are visibly lifted (never pure jet black) and carry
+ *      a signature cool cobalt-navy / slate-indigo blue cast (measured B >> G > R, Hue ~222°–232°
+ *      in deep tree, barn, doorway, and cast shadows; shifting dark pine foliage toward ~187°
+ *      blue-teal and red-orange clay shadows toward muted indigo-violet)
+ *    - COOL TONES: Muted vintage petrol-cyan / turquoise skies and rich warm-earthy sunlit foliage
  */
 object Lucky400 {
     const val ID = "lucky_400"
@@ -45,13 +46,13 @@ object Lucky400 {
         maxIso = 400,
         isColor = true,
         accentColorArgb = 0xFFE89B2D, // Iconic Lucky 400 warm golden-amber canister accent
-        // Higher punchy contrast, lively exposure response, rich deep shadows & tighter highlight shoulder
+        // Higher punchy contrast with visibly lifted non-black shadow floor & tighter highlight shoulder
         exposureScale = 1.16f,
-        toeStrength = 0.25f,
-        contrast = 1.39f,
+        toeStrength = 0.22f,
+        contrast = 1.38f,
         pivot = 0.45f,
         shoulderRollOff = 0.19f,
-        blackFloor = 0.014f,
+        blackFloor = 0.048f,
         whitePoint = 0.994f,
         // Expressive classic ISO 400–800 consumer C-41 grain (coarser than Lucky C200, tactile & organic)
         grainStrength = 0.114f,
@@ -68,23 +69,23 @@ object Lucky400 {
         vignetteStrength = 0.19f,
         // Signature Lucky 400 color science: vivid golden yellows, fiery terracotta reds, petrol-cyan skies
         colorMatrix = LUCKY_400_DYE_MATRIX,
-        channelGammaR = 0.96f, // Rich warm vermilion-terracotta reds & sun-kissed skin
-        channelGammaG = 0.99f, // Luminous golden yellows & earthy forest greens
-        channelGammaB = 1.04f, // Warm golden daylight balance & muted vintage blues
+        channelGammaR = 0.97f, // Rich warm vermilion-terracotta reds & sun-kissed skin
+        channelGammaG = 0.99f, // Luminous golden yellows & earthy foliage
+        channelGammaB = 1.02f, // Preserves blue shadow density while keeping highlights warm daylight
         saturation = 1.26f,
         warmYellowShift = 0.34f, // Signature vibrant mustard-gold & sunflower yellows
         cyanSkyBias = 0.34f,     // Muted vintage petrol-cyan / turquoise skies
-        // Signature deep warm chocolate-amber shadows (measured R > G > B across 31 reference scans)
-        shadowTintR = 0.016f,
-        shadowTintG = 0.011f,
-        shadowTintB = 0.002f,
-        // Unmistakable warm golden-yellow daylight midtone signature
-        midtoneTintR = 0.008f,
-        midtoneTintG = 0.007f,
-        midtoneTintB = -0.009f,
+        // Signature lifted deep cobalt-navy / slate-indigo shadow floor (measured B >> G > R, H ~224°)
+        shadowTintR = 0.006f,
+        shadowTintG = 0.054f,
+        shadowTintB = 0.192f,
+        // Counter-balanced warm golden-amber daylight midtones (split-tone contrast vs cool shadows)
+        midtoneTintR = 0.012f,
+        midtoneTintG = 0.004f,
+        midtoneTintB = -0.026f,
         // Warm sunlit cream highlights
         paperTintR = 1.016f,
-        paperTintG = 1.008f,
+        paperTintG = 1.006f,
         paperTintB = 0.954f
     )
 }

@@ -31,17 +31,23 @@ class Lucky400Test {
     }
 
     @Test
-    fun lucky400HasStrongerYellowWarmthWarmShadowsHigherContrastAndCoarserGrainThanLuckyC200() {
+    fun lucky400HasLiftedCobaltNavyShadowsWarmGoldenMidtonesHigherContrastAndCoarserGrainThanLuckyC200() {
         // Noticeably warmer/yellower daylight palette & higher contrast than Lucky C200
         assertTrue(lucky400.warmYellowShift > lucky200.warmYellowShift)
         assertTrue(lucky400.contrast > lucky200.contrast)
         assertTrue(lucky400.contrast > portra800.contrast)
         assertTrue(lucky400.saturation > lucky200.saturation)
 
-        // Warm chocolate-amber shadow floor (R > G > B) vs Lucky C200's cooler green-teal shadows
-        assertTrue(lucky400.shadowTintR > lucky400.shadowTintG)
-        assertTrue(lucky400.shadowTintG > lucky400.shadowTintB)
-        assertTrue(lucky400.shadowTintR > lucky200.shadowTintR)
+        // Visibly lifted, non-black cobalt-navy / slate-indigo shadow floor (B >> G > R)
+        assertTrue(lucky400.blackFloor > lucky200.blackFloor)
+        assertTrue(lucky400.blackFloor >= 0.04f)
+        assertTrue(lucky400.shadowTintB > lucky400.shadowTintG)
+        assertTrue(lucky400.shadowTintG > lucky400.shadowTintR)
+        assertTrue(lucky400.shadowTintB > lucky200.shadowTintB)
+
+        // Warm golden-amber midtones & highlights preserved despite cool blue shadow floor
+        assertTrue(lucky400.midtoneTintR > lucky400.midtoneTintB)
+        assertTrue(lucky400.paperTintR > lucky400.paperTintB)
 
         // Coarser ISO 400 consumer grain than Lucky C200 & ColorPlus 200
         assertTrue(lucky400.grainStrength > lucky200.grainStrength)
