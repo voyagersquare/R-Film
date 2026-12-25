@@ -18,7 +18,7 @@ class JchStreetPan400Test {
 
     @Test
     fun streetPan400IsRegisteredAsFlexibleIso200To800MonochromeStock() {
-        assertEquals(18, FilmCatalog.all.size)
+        assertEquals(19, FilmCatalog.all.size)
         assertEquals(streetPan.id, FilmCatalog.byId(JchStreetPan400.ID).id)
         assertEquals("STREETPAN", streetPan.code)
         assertEquals("JCH STREETPAN 400", streetPan.displayName)

@@ -14,7 +14,7 @@ class HarmanPhoenix200Test {
 
     @Test
     fun catalogContainsAllElevenFilmProfiles() {
-        assertEquals(18, FilmCatalog.all.size)
+        assertEquals(19, FilmCatalog.all.size)
         assertEquals(triX.id, FilmCatalog.byId(triX.id).id)
         assertEquals(phoenix.id, FilmCatalog.byId(phoenix.id).id)
         assertEquals(triX.id, FilmCatalog.byId("unknown").id)

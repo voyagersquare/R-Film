@@ -19,7 +19,7 @@ class LuckyC200Test {
 
     @Test
     fun luckyC200IsRegisteredAsFixedIso200ColorNegativeStock() {
-        assertEquals(18, FilmCatalog.all.size)
+        assertEquals(19, FilmCatalog.all.size)
         assertEquals(lucky.id, FilmCatalog.byId(LuckyC200.ID).id)
         assertEquals("LUCKY 200", lucky.code)
         assertEquals("LUCKY C200", lucky.displayName)

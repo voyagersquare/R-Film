@@ -21,7 +21,7 @@ class KonoRekorder100_200Test {
 
     @Test
     fun rekorderIsRegisteredAsFlexibleIso100To200MonochromeStock() {
-        assertEquals(18, FilmCatalog.all.size)
+        assertEquals(19, FilmCatalog.all.size)
         assertEquals(rekorder100.id, FilmCatalog.byId(KonoRekorder100_200.ID).id)
         assertFalse(rekorder100.isColor)
         assertEquals(100, rekorder100.nominalIso)
