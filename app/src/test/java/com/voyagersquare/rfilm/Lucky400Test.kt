@@ -19,7 +19,7 @@ class Lucky400Test {
 
     @Test
     fun lucky400IsRegisteredAsFixedIso400ColorNegativeStock() {
-        assertEquals(19, FilmCatalog.all.size)
+        assertEquals(20, FilmCatalog.all.size)
         assertEquals(lucky400.id, FilmCatalog.byId(Lucky400.ID).id)
         assertEquals("LUCKY 400", lucky400.code)
         assertEquals("LUCKY 400", lucky400.displayName)

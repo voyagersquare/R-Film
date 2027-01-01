@@ -19,7 +19,7 @@ class LomographyPeacockXPro200Test {
         assertTrue(profile.isColor)
         assertEquals(200, profile.nominalIso)
         assertEquals(listOf(200), profile.allowedIsoOptions())
-        assertEquals(19, FilmCatalog.all.size)
+        assertEquals(20, FilmCatalog.all.size)
     }
 
     @Test

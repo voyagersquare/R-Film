@@ -57,6 +57,6 @@ class PlasticLensOpticsTest {
 
     @Test
     fun allNineteenAnalogFilmsAreRegisteredInCatalog() {
-        assertEquals(19, FilmCatalog.all.size)
+        assertEquals(20, FilmCatalog.all.size)
     }
 }
